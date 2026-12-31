@@ -81,6 +81,17 @@ mcp-hub-windows-amd64.exe service uninstall --name mcp-hub
 
 - 服务模式下日志写入 `--log-file`（默认配置文件同目录 `mcp-hub.log`）；Windows 没有 `SIGHUP`，配置修改后重启服务：`sc stop mcp-hub && sc start mcp-hub`（或卸载/重装）。
 - `stdio` 上游（如 `command: C:\tools\nodejs\npx.cmd`, `args: ["-y", "@modelcontextprotocol/server-filesystem", "C:\data"]`）通过 Windows Job Object 管理子进程树；`.cmd/.bat` 自动经 `cmd.exe /d /s /c` 启动，服务停止时 `TerminateJobObject` 清理所有子进程（实测停止服务后 mcp-hub/ cmd / npx / node 进程全部退出）。配置 `cwd`/`args` 使用 Windows 路径与盘符。
+- **Windows 服务下的 Node/npx PATH（重要）**：SCM 服务以 `LocalSystem` 或其他服务账户运行时，其 `PATH` 通常不包含用户级 Node.js 安装目录（例如 `C:\tools\nodejs`）。`npx.cmd`/npm 生成的 `.bin` 包装脚本会回退执行 `node`，若 `PATH` 中找不到 `node`，上游进程会立即以 `exit status 1` 退出（常见 stderr：`'"node"' 不是内部或外部命令`）。请为每个使用 `npx.cmd` 的 stdio 上游显式补齐 `PATH`（保留服务原 PATH）：
+  ```yaml
+  upstreams:
+    - name: playwright
+      transport: stdio
+      command: 'C:\tools\nodejs\npx.cmd'
+      args: ["-y", "@playwright/mcp@latest"]
+      env:
+        PATH: "C:\\tools\\nodejs;${ENV:PATH}"
+  ```
+  或将 Node 安装目录加入系统环境变量 `PATH` 后重启 `mcp-hub` 服务。该问题只影响 stdio 上游；远程 `streamable_http` 上游（如 Context7）不依赖本地 Node，仍可正常调用。
 - 环境变量白名单：Windows 默认继承 `Path`/`SystemRoot`/`ComSpec`/`PATHEXT`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`ProgramFiles`/`TEMP` 等（大小写不敏感）；如需其他变量用上游 `env_allow` 或 `env`。
 
 ## 4. Linux service 命令

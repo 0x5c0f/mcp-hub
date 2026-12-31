@@ -282,7 +282,7 @@ SSRF 地址策略（不可被配置关闭的始终封禁项与 `allow_private` �
 | `command` | string | — | 必填；不能为空 | 可执行命令。按环境 `PATH`（Windows 按 `PATHEXT` 查找 `.cmd/.bat/.exe`）解析；Windows `.cmd/.bat` 经 `cmd.exe /d /s /c` 启动；命令绝对路径进入实例复用键 |
 | `args` | []string | `[]` | 字符串数组（保序） | 传给命令的参数（不经过 shell 解析；受信配置） |
 | `cwd` | string | 继承 `process.default_cwd` | 路径 | 子进程工作目录（绝对路径规范化后进入实例复用键） |
-| `env` | map[string]string | `{}` | 键名 `^[A-Za-z_][A-Za-z0-9_]*$`；值支持 `${ENV:NAME}` / `${FILE:path}` | 追加/覆盖子进程环境变量；显式值优先于白名单同名项；禁止 NUL |
+| `env` | map[string]string | `{}` | 键名 `^[A-Za-z_][A-Za-z0-9_]*$`；值支持 `${ENV:NAME}` / `${FILE:path}` | 追加/覆盖子进程环境变量；显式值优先于白名单同名项；禁止 NUL。Windows 服务（LocalSystem）用 `npx.cmd` 时需显式设置 `PATH: "C:\\tools\\nodejs;${ENV:PATH}"`，参见 `docs/deployment.md` |
 | `env_allow` | []string | `[]` | 每个变量名合法；宿主不存在则校验失败 | 额外从宿主机继承的环境变量名（逐项，不支持通配） |
 | `idle_timeout` | duration | 继承 `process.idle_timeout` | ≥ 0；0 不回收 | 该上游空闲回收时间 |
 | `keep_alive` | bool | `false` | bool | `true` 时永不空闲回收（直到网关停止或上游被删除；仍计入 `max_processes`） |
