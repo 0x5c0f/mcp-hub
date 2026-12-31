@@ -593,12 +593,12 @@ func buildLoaded(c *Config) (*Loaded, error) {
 			child := map[string]string{}
 			for _, name := range v.EnvWhitelist {
 				if val, ok := os.LookupEnv(name); ok {
-					child[name] = val
+					setEnvValue(child, name, val)
 				}
 			}
 			for _, name := range u.EnvAllow {
 				if val, ok := os.LookupEnv(name); ok {
-					child[name] = val
+					setEnvValue(child, name, val)
 				} else {
 					ps.addf("%s.env_allow: env var %s is not set", idx, name)
 				}
@@ -613,7 +613,7 @@ func buildLoaded(c *Config) (*Loaded, error) {
 					ps.addf("%s.env.%s: value contains NUL byte", idx, k)
 					continue
 				}
-				child[k] = val
+				setEnvValue(child, k, val)
 			}
 			ensureCommandDirInPath(child, u.Command)
 			l.resolvedEnvs[u] = child
@@ -706,15 +706,43 @@ func isValidUTF8(s string) bool {
 	return strings.ToValidUTF8(s, "\uFFFD") == s
 }
 
-// resolveRefs expands ${ENV:NAME} and ${FILE:path}; unknown/malformed references fail.
+// envLookupKey returns the existing key matching name. On Windows environment
+// variable names are case-insensitive, so "PATH" and "Path" must collapse to
+// the same entry (explicit env overrides must not be shadowed by an inherited
+// casing variant).
+func envLookupKey(env map[string]string, name string, windows bool) string {
+	if _, ok := env[name]; ok {
+		return name
+	}
+	if windows {
+		for k := range env {
+			if strings.EqualFold(k, name) {
+				return k
+			}
+		}
+	}
+	return name
+}
+
+func setEnvValue(env map[string]string, name, value string) {
+	setEnvValueOS(env, name, value, runtime.GOOS == "windows")
+}
+
+func setEnvValueOS(env map[string]string, name, value string, windows bool) {
+	key := envLookupKey(env, name, windows)
+	env[key] = value
+}
+
 // ensureCommandDirInPath appends the configured command's directory to the
 // child PATH when command is given as a path (absolute or containing a
 // separator). This lets script launchers like npx/npx.cmd find their sibling
 // node/python runtime even when mcp-hub runs under a service manager with a
-// minimal PATH (Windows SCM LocalSystem / systemd). Existing PATH order is
-// preserved (the directory is appended, not prepended), and explicit user
-// env.PATH remains authoritative. Bare command names are resolved via PATH
-// and therefore do not need adjustment here.
+// minimal PATH (Windows SCM LocalSystem / systemd). Symlinks are resolved to
+// the real target (falling back to the absolute path if unresolved), relative
+// paths are resolved against mcp-hub's process working directory, and the
+// directory is appended (never prepended) so existing PATH order wins. Explicit
+// env.PATH order is preserved; an explicitly empty PATH is left empty. Bare
+// command names are resolved via PATH and therefore do not need adjustment.
 func ensureCommandDirInPath(env map[string]string, command string) {
 	if command == "" || !strings.ContainsAny(command, `/\`) {
 		return
@@ -723,40 +751,93 @@ func ensureCommandDirInPath(env map[string]string, command string) {
 	if err != nil {
 		return
 	}
-	dir := filepath.Dir(abs)
-	if dir == "" || dir == "." || dir == string(filepath.Separator) {
+	key := envLookupKey(env, "PATH", runtime.GOOS == "windows")
+	if cur, ok := env[key]; ok && cur == "" {
+		// Respect an explicitly empty PATH.
 		return
 	}
-	key := "PATH"
-	if _, ok := env["PATH"]; !ok && runtime.GOOS == "windows" {
-		for k := range env {
-			if strings.EqualFold(k, "PATH") {
-				key = k
-				break
+	dirs := commandPathDirs(abs)
+	if len(dirs) == 0 {
+		return
+	}
+	entries := filepath.SplitList(env[key])
+	exists := func(dir string) bool {
+		for _, p := range entries {
+			if p == "" {
+				continue
+			}
+			cp := filepath.Clean(p)
+			same := cp == dir
+			if runtime.GOOS == "windows" {
+				same = strings.EqualFold(cp, dir)
+			}
+			if same {
+				return true
 			}
 		}
+		return false
 	}
-	cur := env[key]
-	for _, p := range filepath.SplitList(cur) {
-		if p == "" {
+	changed := false
+	for _, d := range dirs {
+		if d == "" || exists(d) {
 			continue
 		}
-		cp := filepath.Clean(p)
-		same := cp == dir
-		if runtime.GOOS == "windows" {
-			same = strings.EqualFold(cp, dir)
-		}
-		if same {
-			return
-		}
+		entries = append(entries, d)
+		changed = true
 	}
-	if cur == "" {
-		env[key] = dir
-	} else {
-		env[key] = cur + string(os.PathListSeparator) + dir
+	if changed {
+		env[key] = strings.Join(entries, string(os.PathListSeparator))
 	}
 }
 
+// commandPathDirs returns the directory of the configured command followed by
+// directories discovered while following a symlink chain. Adding both the
+// original path directory (e.g. /usr/bin/npx -> /usr/lib/node_modules/npm/bin/
+// npx-cli.js, where node lives in /usr/bin) and intermediate target directories
+// (e.g. ~/bin/npx -> /opt/node/bin/npx, where node lives in /opt/node/bin)
+// covers standard Node/npm installs as well as user-created symlinks.
+func commandPathDirs(abs string) []string {
+	var dirs []string
+	add := func(d string) {
+		if d == "" || d == "." {
+			return
+		}
+		d = filepath.Clean(d)
+		if filepath.Dir(d) == d {
+			return
+		}
+		for _, x := range dirs {
+			if x == d {
+				return
+			}
+		}
+		dirs = append(dirs, d)
+	}
+	add(filepath.Dir(abs))
+	cur := abs
+	for depth := 0; depth < 16; depth++ {
+		fi, err := os.Lstat(cur)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		target, err := os.Readlink(cur)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(cur), target)
+		}
+		target = filepath.Clean(target)
+		add(filepath.Dir(target))
+		cur = target
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		add(filepath.Dir(real))
+	}
+	return dirs
+}
+
+// resolveRefs expands ${ENV:NAME} and ${FILE:path}; unknown/malformed references fail.
 func resolveRefs(raw string) (string, error) {
 	if !strings.Contains(raw, "${") {
 		return raw, nil

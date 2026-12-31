@@ -420,3 +420,72 @@ func TestStdioCommandDirAppendedToChildPath(t *testing.T) {
 		t.Fatalf("bare command should not synthesize PATH: %v", l.Upstreams()[0].StdioEnv)
 	}
 }
+
+func TestStdioCommandPathEdgeCases(t *testing.T) {
+	// Symlinked command resolves to the real target's directory.
+	realDir := filepath.Join(t.TempDir(), "real", "bin")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realCmd := filepath.Join(realDir, "npx")
+	if err := os.WriteFile(realCmd, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	linkCmd := filepath.Join(linkDir, "npx")
+	yaml := "version: 1\nprocess:\n  env_whitelist: []\nupstreams:\n  - name: a\n    transport: stdio\n    command: " + strconvQuote(linkCmd) + "\n"
+	l, err := Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPath := l.Upstreams()[0].StdioEnv["PATH"]
+	parts := filepath.SplitList(gotPath)
+	hasReal, hasLink := false, false
+	for _, p := range parts {
+		if filepath.Clean(p) == realDir {
+			hasReal = true
+		}
+		if filepath.Clean(p) == linkDir {
+			hasLink = true
+		}
+	}
+	if !hasReal || !hasLink {
+		t.Fatalf("symlink PATH=%q, want both link dir %q and real dir %q", gotPath, linkDir, realDir)
+	}
+
+	// Explicit empty PATH is respected (no auto-injection).
+	yaml = "version: 1\nprocess:\n  env_whitelist: []\nupstreams:\n  - name: a\n    transport: stdio\n    command: " + strconvQuote(realCmd) + "\n    env:\n      PATH: \"\"\n"
+	l, err = Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := l.Upstreams()[0].StdioEnv["PATH"]; !ok || got != "" {
+		t.Fatalf("explicit empty PATH not respected: %q (present=%v)", got, ok)
+	}
+
+	// Filesystem-root commands do not append "/" to PATH.
+	yaml = "version: 1\nprocess:\n  env_whitelist: []\nupstreams:\n  - name: a\n    transport: stdio\n    command: \"/npx\"\n"
+	l, err = Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.Upstreams()[0].StdioEnv["PATH"]; ok {
+		t.Fatalf("root command should not add PATH: %v", l.Upstreams()[0].StdioEnv)
+	}
+}
+
+func TestWindowsEnvKeyCollapse(t *testing.T) {
+	env := map[string]string{"Path": "host-path"}
+	setEnvValueOS(env, "PATH", "explicit-path", true)
+	if len(env) != 1 || env["Path"] != "explicit-path" {
+		t.Fatalf("windows env keys not collapsed/overridden: %v", env)
+	}
+	env2 := map[string]string{"PATH": "a"}
+	setEnvValueOS(env2, "Path", "b", true)
+	if len(env2) != 1 || env2["PATH"] != "b" {
+		t.Fatalf("windows env keys not collapsed: %v", env2)
+	}
+}

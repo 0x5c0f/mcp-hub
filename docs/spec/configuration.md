@@ -155,7 +155,7 @@
 | `command` | string | 必填 | 可执行命令（解析为绝对路径后进入实例键；找不到时上游标记 Failed） |
 | `args` | []string | `[]` | 参数（保序） |
 | `cwd` | string | 继承 `process.default_cwd` | 工作目录（规范化 realpath 后进入实例键） |
-| `env` | map[string]string | `{}` | 显式环境变量；值支持 `${ENV:NAME}`、`${FILE:path}` 引用；路径形式 `command` 所在目录会自动追加到子进程 `PATH` 末尾（已存在不重复） |
+| `env` | map[string]string | `{}` | 显式环境变量；值支持 `${ENV:NAME}`、`${FILE:path}` 引用；路径形式 `command` 所在目录及符号链接链上的目标目录（相对路径按 mcp-hub 进程 CWD）会自动追加到子进程 `PATH` 末尾（已存在不重复；显式空 `PATH` 不注入；裸命令名仍需 PATH 可解析）；Windows 变量名大小写不敏感合并 |
 | `env_allow` | []string | `[]` | 额外继承的宿主机环境变量名（每个显式列出） |
 | `idle_timeout` | duration | 继承 `process.idle_timeout` | 该上游空闲回收时间 |
 | `keep_alive` | bool | `false` | `true` 时不做空闲回收（直到网关停止/热重载删除） |

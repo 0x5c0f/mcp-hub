@@ -118,11 +118,16 @@ upstreams:
   #    Stdio is fully supported on Linux, macOS and Windows. Uncomment to enable:
   # - name: filesystem
   #   transport: stdio
+  #   # Bare command is resolved via service PATH. For systemd/Windows SCM use a
+  #   # path-form command (e.g. /opt/node/bin/npx or C:\tools\nodejs\npx.cmd)
+  #   # so its directory is auto-appended to child PATH, or set env.PATH:
   #   command: npx
   #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
   #   env:
   #     # Optional extra variables; ${ENV:NAME} / ${FILE:path} references are supported.
   #     npm_config_cache: "${ENV:NPM_CONFIG_CACHE}"
+  #     # PATH: "/opt/node/bin:${ENV:PATH}"                 # Linux service
+  #     # PATH: "C:\\tools\\nodejs;${ENV:PATH}"           # Windows service
   #   idle_timeout: 10m
   #   keep_alive: false
   #   startup_timeout: 30s

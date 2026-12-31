@@ -254,13 +254,14 @@ upstreams:
   #   enabled: true
   #   critical: false
   #   isolation: "shared"
-  #   command: "npx"                 # 可执行命令（会按 PATH/PATHEXT 解析；Windows 如 C:\tools\nodejs\npx.cmd）
+  #   command: "npx"                 # 可执行命令（裸命令按服务 PATH/PATHEXT 解析；服务场景建议写路径形式，如 /opt/node/bin/npx 或 C:\tools\nodejs\npx.cmd，自动追加目录到 PATH 末尾）
   #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
   #   cwd: ""                        # 工作目录；空 = process.default_cwd / $HOME
   #   env:                           # 显式环境变量（覆盖白名单同名项）；支持 ${ENV:NAME} / ${FILE:path}
   #     npm_config_cache: "${ENV:NPM_CONFIG_CACHE}"
   #     # 服务场景 PATH 常被精简（systemd 默认不含 fnm/nvm；Windows LocalSystem 不含用户级 Node 目录）；
-  #     # 路径形式 command 会自动追加其目录到子进程 PATH 末尾（rc.4+），也可显式补齐：
+  #     # 路径形式 command 会自动追加其（符号链接解析后的）目录到子进程 PATH 末尾（rc.4+），
+  #     # 但裸命令 npx 不会自动追加；也可显式补齐（显式 PATH 顺序优先）：
   #     # PATH: "/opt/node/bin:${ENV:PATH}"                     # Linux
   #     # PATH: "C:\\tools\\nodejs;${ENV:PATH}"                # Windows
   #   env_allow: []                  # 额外从宿主机继承的环境变量名（逐项列出，不支持通配）

@@ -138,25 +138,35 @@ func derivePolicyInstanceKey(baseKey, policyKey string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func envValue(env map[string]string, name string) (string, bool) {
+	if v, ok := env[name]; ok {
+		return v, true
+	}
+	if runtime.GOOS == "windows" {
+		for k, v := range env {
+			if strings.EqualFold(k, name) {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
 func resolveCommand(cmd string, env map[string]string) string {
 	if cmd == "" {
 		return ""
 	}
 	if strings.ContainsAny(cmd, `/\`) {
-		if abs, err := filepath.Abs(cmd); err == nil {
-			return abs
+		abs, err := filepath.Abs(cmd)
+		if err != nil {
+			return cmd
 		}
-		return cmd
-	}
-	pathVal := env["PATH"]
-	if _, ok := env["PATH"]; !ok && runtime.GOOS == "windows" {
-		for k, v := range env {
-			if strings.EqualFold(k, "PATH") {
-				pathVal = v
-				break
-			}
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			return real
 		}
+		return abs
 	}
+	pathVal, _ := envValue(env, "PATH")
 	return lookPathInEnv(cmd, pathVal)
 }
 

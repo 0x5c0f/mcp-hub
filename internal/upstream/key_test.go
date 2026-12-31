@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -196,4 +197,22 @@ func TestReloadSecurityAndProcessPolicyRebuildsInstances(t *testing.T) {
 	}
 	m.StopAll(time.Second)
 	m2.StopAll(time.Second)
+}
+
+func TestResolveCommandResolvesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realCmd := dir + string(os.PathSeparator) + "npx"
+	if err := os.WriteFile(realCmd, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := t.TempDir() + string(os.PathSeparator) + "npx"
+	if err := os.Symlink(realCmd, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if got := resolveCommand(link, map[string]string{}); got != realCmd {
+		t.Fatalf("resolveCommand(symlink)=%q, want %q", got, realCmd)
+	}
 }

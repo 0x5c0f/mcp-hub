@@ -34,7 +34,7 @@ journalctl -u mcp-hub -f
 ```
 
 - 配置改动后：`mcp-hub check-config --config /etc/mcp-hub/config.yaml && systemctl reload mcp-hub`（发送 SIGHUP，热重载）。
-- **Linux systemd 下的 Node/npx PATH**：systemd 默认 `PATH` 通常为 `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`，不包含 fnm/nvm/用户级 Node 目录；若 `command` 写成 `npx` 裸命令或绝对路径脚本的 shebang 为 `#!/usr/bin/env node`，服务启动时会找不到 `node`（典型报错 `exec: "npx": executable file not found in $PATH` 或 `env: 'node': No such file or directory`）。自 `v0.2.1-rc.4` 起，`command` 为路径形式（如 `/opt/node/bin/npx`）时 mcp-hub 会自动把其所在目录追加到子进程 `PATH` 末尾；使用裸命令 `npx` 或旧版本时，请在对应 stdio 上游显式配置：
+- **Linux systemd 下的 Node/npx PATH**：systemd 默认 `PATH` 通常为 `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`，不包含 fnm/nvm/用户级 Node 目录；若 `command` 写成 `npx` 裸命令或路径形式脚本的 shebang 为 `#!/usr/bin/env node`，服务启动时会找不到 `node`（典型报错 `exec: "npx": executable file not found in $PATH` 或 `env: 'node': No such file or directory`）。自 `v0.2.1-rc.4` 起（`rc.5` 完善符号链接与 Windows `PATH`/`Path` 大小写边界），当 `command` 为路径形式（如 `/opt/node/bin/npx` 或指向它的符号链接）时，mcp-hub 会把命令所在目录及符号链接链上的目标目录**追加**到子进程 `PATH` 末尾（仅当宿主 `PATH` 中尚无同名解释器时才会选中该目录；显式 `env.PATH` 顺序优先，已存在不重复，显式空 `PATH` 不注入）；相对路径按 mcp-hub 进程当前工作目录解析。使用裸命令 `npx` 或旧版本时，请在对应 stdio 上游显式配置：
   ```yaml
   env:
     PATH: "/opt/node/bin:${ENV:PATH}"
@@ -88,7 +88,7 @@ mcp-hub-windows-amd64.exe service uninstall --name mcp-hub
 - 服务模式下日志写入 `--log-file`（默认配置文件同目录 `mcp-hub.log`）；Windows 没有 `SIGHUP`，配置修改后重启服务：`sc stop mcp-hub && sc start mcp-hub`（或卸载/重装）。
 - `stdio` 上游（如 `command: C:\tools\nodejs\npx.cmd`, `args: ["-y", "@modelcontextprotocol/server-filesystem", "C:\data"]`）通过 Windows Job Object 管理子进程树；`.cmd/.bat` 自动经 `cmd.exe /d /s /c` 启动，服务停止时 `TerminateJobObject` 清理所有子进程（实测停止服务后 mcp-hub/ cmd / npx / node 进程全部退出）。配置 `cwd`/`args` 使用 Windows 路径与盘符。
 - **Windows 服务下的 Node/npx PATH（重要）**：SCM 服务以 `LocalSystem` 或其他服务账户运行时，其 `PATH` 通常不包含用户级 Node.js 安装目录（例如 `C:\tools\nodejs`）。`npx.cmd`/npm 生成的 `.bin` 包装脚本会回退执行 `node`，若 `PATH` 中找不到 `node`，上游进程会立即以 `exit status 1` 退出（常见 stderr：`'"node"' 不是内部或外部命令`）。
-  - 自 `v0.2.1-rc.4` 起：当 `command` 写成路径（如 `C:\tools\nodejs\npx.cmd` 或 `/opt/node/bin/npx`）时，mcp-hub 会自动把 `command` 所在目录**追加**到子进程 `PATH` 末尾（保留显式 `env.PATH` 顺序；已存在则不重复），因此同目录的 `node` 可被脚本/shim 找到。
+  - 自 `v0.2.1-rc.4` 起（`rc.5` 完善符号链接与 `PATH`/`Path` 大小写归一）：当 `command` 写成路径（如 `C:\tools\nodejs\npx.cmd` 或 `/opt/node/bin/npx`）时，mcp-hub 会把命令所在目录及符号链接链上的目标目录**追加**到子进程 `PATH` 末尾（保留显式 `env.PATH` 顺序；已存在则不重复；显式空 `PATH` 不注入；仅当宿主 `PATH` 中尚无同名解释器时才会选中命令目录）；环境变量名在 Windows 下大小写不敏感合并（显式 `env.PATH` 不会被继承的 `Path` 覆盖）。相对路径按 mcp-hub 进程当前工作目录解析。
   - 仍建议在服务场景显式补齐 `PATH`（兼容旧版本且语义更清晰）：
   ```yaml
   upstreams:
@@ -108,7 +108,7 @@ mcp-hub-windows-amd64.exe service uninstall --name mcp-hub
 ```sh
 # 推荐先创建用户（自动建立同名组或使用已有组；安装器会读取 passwd 的 primary gid）
 sudo useradd --system --user-group --home-dir /var/lib/mcp-hub --shell /usr/sbin/nologin mcp-hub
-sudo ./dist/mcp-hub service install --config /etc/mcp-hub/mcp-hub.yaml --user mcp-hub --listen 127.0.0.1:8080
+sudo ./dist/mcp-hub service install --config /etc/mcp-hub/config.yaml --user mcp-hub --listen 127.0.0.1:8080
 # 仅预览 unit：加 --dry-run；写入但不启动：--no-start；自定义路径：--unit-dir ./units
 # 如确需以 root 运行：必须显式加 --allow-root（默认拒绝安装 root 服务）
 sudo ./dist/mcp-hub service uninstall --name mcp-hub

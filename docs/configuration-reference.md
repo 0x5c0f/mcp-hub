@@ -192,7 +192,7 @@ printf '%s' "$TOKEN" | ./dist/mcp-hub token hash   # 手动核对哈希
 | `shutdown_grace_period` | duration | `5s` | > 0 | 关闭时：关 stdin → 等自然退出；POSIX 再 SIGTERM→宽限→SIGKILL 并等待进程组消失；Windows 宽限后 `TerminateJobObject`；热重载修改会重建相关 stdio 实例 |
 | `max_processes` | int | `50` | > 0 | 全局 stdio 进程数上限（含 `per_profile` 副本）；达上限驱逐最久未用的空闲实例，无空闲则新启动返回错误码 1006 |
 | `default_cwd` | string | `""` | 路径字符串 | 上游未配置 `cwd` 时的默认工作目录；空 = `$HOME`（Windows `USERPROFILE`），无 HOME 用进程当前目录 |
-| `env_whitelist` | []string | 平台默认（见下） | 每个变量名 `^[A-Za-z_][A-Za-z0-9_]*$`；省略=平台默认；显式 `[]`=不继承任何宿主机变量 | 允许从宿主机继承给 stdio 子进程的环境变量（默认不继承 `os.Environ()` 全部）。**不会**透传 `NODE_OPTIONS`、`HTTP_PROXY` 等 |
+| `env_whitelist` | []string | 平台默认（见下） | 每个变量名 `^[A-Za-z_][A-Za-z0-9_]*$`；省略=平台默认；显式 `[]`=不继承任何宿主机变量 | 允许从宿主机继承给 stdio 子进程的环境变量（默认不继承 `os.Environ()` 全部）。**不会**透传 `NODE_OPTIONS`、`HTTP_PROXY` 等。注意：即使 `PATH` 不在白名单，只要 stdio `command` 为路径形式且未显式设置空 `PATH`，仍会自动把命令目录追加到子进程 `PATH`（见 §9.2 `command`） |
 | `max_stderr_bytes` | int | `65536` | > 0 | 每个子进程 stderr 环形缓冲字节上限（只用于内部诊断/截断日志，不转发给客户端）；热重载修改会重建相关 stdio 实例 |
 
 **平台默认 `env_whitelist`：**
@@ -279,10 +279,10 @@ SSRF 地址策略（不可被配置关闭的始终封禁项与 `allow_private` �
 
 | 字段 | 类型 | 默认 | 必填/校验 | 作用 / 使用建议 |
 |---|---|---|---|---|
-| `command` | string | — | 必填；不能为空 | 可执行命令。按环境 `PATH`（Windows 按 `PATHEXT` 查找 `.cmd/.bat/.exe`）解析；Windows `.cmd/.bat` 经 `cmd.exe /d /s /c` 启动；命令绝对路径进入实例复用键。**路径形式命令（如 `/opt/node/bin/npx`、`C:\\tools\\nodejs\\npx.cmd`）的所在目录会自动追加到子进程 `PATH` 末尾**（已存在不重复；不覆盖显式 `env.PATH` 顺序），以兼容 systemd/Windows 服务精简 PATH；裸命令名（如 `npx`）仍需服务 PATH 可解析，或显式设置 `env.PATH` |
+| `command` | string | — | 必填；不能为空 | 可执行命令。按环境 `PATH`（Windows 按 `PATHEXT` 查找 `.cmd/.bat/.exe`）解析；Windows `.cmd/.bat` 经 `cmd.exe /d /s /c` 启动；命令解析后的真实路径（含符号链接解析）进入实例复用键。**路径形式命令（如 `/opt/node/bin/npx`、`C:\\tools\\nodejs\\npx.cmd`）的所在目录（以及符号链接链上的目标目录）会自动追加到子进程 `PATH` 末尾**（已存在不重复；保留显式 `env.PATH` 顺序，显式空 `PATH` 不注入；仅当宿主 `PATH` 中无同名解释器时才会选中它）；相对路径按 mcp-hub 进程当前工作目录解析（不是上游 `cwd`）。裸命令名（如 `npx`）仍需服务 PATH 可解析，或显式设置 `env.PATH` |
 | `args` | []string | `[]` | 字符串数组（保序） | 传给命令的参数（不经过 shell 解析；受信配置） |
 | `cwd` | string | 继承 `process.default_cwd` | 路径 | 子进程工作目录（绝对路径规范化后进入实例复用键） |
-| `env` | map[string]string | `{}` | 键名 `^[A-Za-z_][A-Za-z0-9_]*$`；值支持 `${ENV:NAME}` / `${FILE:path}` | 追加/覆盖子进程环境变量；显式值优先于白名单同名项；禁止 NUL。服务场景（systemd / Windows SCM）若 PATH 精简，建议显式设置 `PATH: "/opt/node/bin:${ENV:PATH}"`（Linux）或 `PATH: "C:\\tools\\nodejs;${ENV:PATH}"`（Windows）；路径形式 `command` 会自动追加其目录到 PATH 末尾（rc.4+ 兜底），参见 `docs/deployment.md` |
+| `env` | map[string]string | `{}` | 键名 `^[A-Za-z_][A-Za-z0-9_]*$`；值支持 `${ENV:NAME}` / `${FILE:path}` | 追加/覆盖子进程环境变量；显式值优先于白名单同名项（Windows 下变量名大小写不敏感合并，显式 `env.PATH` 不会被继承的 `Path` 覆盖）；禁止 NUL。服务场景（systemd / Windows SCM）若 PATH 精简，建议显式设置 `PATH: "/opt/node/bin:${ENV:PATH}"`（Linux）或 `PATH: "C:\\tools\\nodejs;${ENV:PATH}"`（Windows）；路径形式 `command` 会自动追加其所在目录及符号链接链上的目标目录到 PATH 末尾（rc.4+ 兜底），参见 `docs/deployment.md` |
 | `env_allow` | []string | `[]` | 每个变量名合法；宿主不存在则校验失败 | 额外从宿主机继承的环境变量名（逐项，不支持通配） |
 | `idle_timeout` | duration | 继承 `process.idle_timeout` | ≥ 0；0 不回收 | 该上游空闲回收时间 |
 | `keep_alive` | bool | `false` | bool | `true` 时永不空闲回收（直到网关停止或上游被删除；仍计入 `max_processes`） |

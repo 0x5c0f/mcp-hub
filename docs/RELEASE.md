@@ -26,6 +26,8 @@
 - 预发布版本在 Debian 包中写作 `0.2.0~rc.1-1`（保证升级排序低于正式版），RPM 写作 `0.2.0-0.rc.1`。
 - 当前**仅支持 `-rc.N` 预发布后缀**；其他 tag（含 alpha/beta 或非 `vX.Y.Z` 形式）允许推送但不会产生 Release；如未来需要 alpha/beta 发布，可在 `release.yml` 的 `prepare` 步骤与 `scripts/package-release.sh` 扩展。
 
+> **升级提示（v0.2.1-rc.4 起）**：仓库不再跟踪根目录 `mcp-hub.yaml`，并将其加入 `.gitignore`；从旧版本 `git pull` 时工作区中被跟踪的旧 `mcp-hub.yaml` 会被删除，如本地有修改请先备份到其他路径；之后可用 `mcp-hub init` 重新生成本地配置。
+
 ## 3. 发布产物（每次 tag）
 
 `scripts/package-release.sh <version>` 生成到 `release/`：

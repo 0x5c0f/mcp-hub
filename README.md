@@ -105,22 +105,23 @@ mcp-hub version
 - 退出码：`0` 成功；`1` 运行时错误；`2` 配置/用法错误。
 - 信号：Linux `SIGHUP` 热重载、`SIGTERM`/`SIGINT` 优雅关闭（第二次终止信号强制退出）；Windows 控制台 `Ctrl+C` 优雅关闭，热重载需重启服务。
 
-## 快速开始（Context7 示例）
+## 快速开始（模板与示例）
 
-> 仓库**不再提交根目录 `mcp-hub.yaml`**：它是运行时配置（默认查找路径 `./mcp-hub.yaml`），已加入 `.gitignore`。首次使用请用 `init` 生成或从示例复制：
+> 仓库**不再提交根目录 `mcp-hub.yaml`**：它是运行时配置（默认查找路径 `./mcp-hub.yaml`），已加入 `.gitignore`。从旧版本升级时，`git pull` 会删除原先被跟踪的根目录 `mcp-hub.yaml`；如本地配置有改动请先备份到别处。首次使用任选一种方式生成本地配置：
 
 ```sh
-./dist/mcp-hub init --output ./mcp-hub.yaml   # 生成含 Context7 示例的完整模板
-# 或：cp examples/config.yaml ./mcp-hub.yaml  # 精简示例（本地 stdio/HTTP 上游）
+./dist/mcp-hub init --output ./mcp-hub.yaml      # 完整模板（预置 Context7 示例 + 本地 stdio 示例）
+# 或：cp docs/config-template.yaml ./mcp-hub.yaml # 全额字段模板（预置 Context7 示例）
+# 或：cp examples/config.yaml ./mcp-hub.yaml      # 精简示例（filesystem/local-http；不含 Context7）
 ./dist/mcp-hub check-config --config ./mcp-hub.yaml
-./dist/mcp-hub serve --config ./mcp-hub.yaml      # 省略 --config 时默认读取 ./mcp-hub.yaml
+./dist/mcp-hub serve --config ./mcp-hub.yaml     # 省略 --config 时默认读取 ./mcp-hub.yaml
 ```
 
-`docs/config-template.yaml` / `init` 模板预置 **Context7** 远程上游（`https://mcp.context7.com/mcp`，Streamable HTTP）：
+`init` / `docs/config-template.yaml` 预置 **Context7** 远程上游（`https://mcp.context7.com/mcp`，Streamable HTTP）：
 
 - 默认监听 `127.0.0.1:8080`，MCP 端点 `http://127.0.0.1:8080/mcp`；模板默认 `auth.enabled: false`（仅限本机使用；对外暴露前务必按注释启用鉴权与 Token）。
-- 启动后首次 `tools/list` 会懒加载 Context7 上游，暴露 `context7__query-docs` 与 `context7__resolve-library-id` 两个工具。
-- 可选 API Key：`export CONTEXT7_API_KEY=...` 后取消本地 `mcp-hub.yaml` 中 `CONTEXT7_API_KEY: "${ENV:CONTEXT7_API_KEY}"` 注释以提高速率限制。
+- 启动后首次 `tools/list` 会懒加载 Context7 上游，暴露 `context7__query-docs` 与 `context7__resolve-library-id` 两个工具（`examples/config.yaml` 则是本地 filesystem + 本地 HTTP 示例，不含 Context7）。
+- 可选 API Key：`export CONTEXT7_API_KEY=...` 后取消本地模板中 `CONTEXT7_API_KEY: "${ENV:CONTEXT7_API_KEY}"` 注释以提高速率限制。
 - 若本机 DNS 使用 fake-IP/TUN 代理（公网域名解析到 `198.18.0.0/15`），模板中已设 `allow_private: true`；直连公网环境可改为 `false`。
 - 修改配置后 `kill -HUP $(pidof mcp-hub)` 热重载。
 
@@ -312,7 +313,7 @@ journalctl -u mcp-hub -f
 Linux（systemd，需 root 写 `/etc/systemd/system`）：
 
 ```sh
-sudo ./dist/mcp-hub service install --config /etc/mcp-hub/mcp-hub.yaml --user mcp-hub --listen 127.0.0.1:8080
+sudo ./dist/mcp-hub service install --config /etc/mcp-hub/config.yaml --user mcp-hub --listen 127.0.0.1:8080
 # 或仅生成/查看：--dry-run / --unit-dir ./units --no-start
 sudo ./dist/mcp-hub service uninstall --name mcp-hub
 ```
