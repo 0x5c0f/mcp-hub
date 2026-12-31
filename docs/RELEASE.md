@@ -120,3 +120,15 @@ docker build --build-arg VERSION=0.2.0 -t mcp-hub:0.2.0 .
 - [ ] rc 预发布验证通过后再推正式 tag
 - [ ] 确认 Release 的 Prerelease/Latest 标记、附件列表与 SHA256SUMS
 - [ ] 更新 README 中指向最新版本的安装示例（如需要）
+
+## 8. 本次实际发布验证记录（2026-12-31）
+
+已在仓库 <https://github.com/0x5c0f/mcp-hub> 完成真实推送与 Actions 验证：
+
+| 步骤 | 结果 |
+|---|---|
+| `git push -u origin main` | `main` 推送成功，`ci.yml` 运行成功（run `52920297987`，约 2m36s，全步骤绿） |
+| 推送 `v0.2.0-rc.1` | `release.yml` 运行成功（run `52920693213`，prepare/build/publish 全部绿）：创建 `mcp-hub v0.2.0-rc.1` **Pre-release**（`prerelease=true`，未更新 Latest），9 个附件（8 个平台包 + `SHA256SUMS`）；下载其中 `linux_amd64.tar.gz` 并按 `SHA256SUMS` 校验通过 |
+| 推送 `v0.2.0` | `release.yml` 运行成功（run `52921019907`）：创建 `mcp-hub v0.2.0` **最新正式 Release**（`prerelease=false`，`releases/latest` 指向 v0.2.0），9 个附件齐全 |
+| 推送非发布 tag `v0.2.0-beta.1`（测试后已删除） | `release.yml` run `52921366217`：`prepare` 成功返回 `valid=false`，`build` 与 `publish` 自动跳过，工作流成功结束，**未创建 Release**；确认“其他 tag 允许但不产生 release” |
+| Release 页面 | <https://github.com/0x5c0f/mcp-hub/releases> |
