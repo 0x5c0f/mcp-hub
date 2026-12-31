@@ -134,3 +134,4 @@ docker build --build-arg VERSION=0.2.0 -t mcp-hub:0.2.0 .
 | Release 页面 | <https://github.com/0x5c0f/mcp-hub/releases> |
 | 推送 `v0.2.1-rc.1`（配置项审计修复后的预发布） | `release.yml` run `52926449528` 成功：创建 `mcp-hub v0.2.1-rc.1` **Pre-release**（`prerelease=true`，Latest 仍为 `v0.2.0`），9 个附件齐全；下载 `linux_amd64.tar.gz` 按 `SHA256SUMS` 校验通过，二进制 `version` 输出 `0.2.1-rc.1` 且 `file` 为静态链接；`.deb` 版本为 `0.2.1~rc.1-1` |
 | 推送 `v0.2.1-rc.2`（DEBUG 日志增强后的预发布） | `release.yml` run `52933419234` 成功：创建 `mcp-hub v0.2.1-rc.2` **Pre-release**（`prerelease=true`，Latest 仍为 `v0.2.0`），9 个附件齐全；下载 `linux_amd64.tar.gz` 按 `SHA256SUMS` 校验通过，二进制 `version` 输出 `0.2.1-rc.2` 且 `file` 为静态链接 |
+| 推送 `v0.2.1-rc.3`（全面复核整改后的预发布） | `release.yml` run `52938516432` 成功：创建 `mcp-hub v0.2.1-rc.3` **Pre-release**（`prerelease=true`，Latest 仍为 `v0.2.0`），9 个附件齐全；下载 `linux_amd64.tar.gz` 按 `SHA256SUMS` 校验通过，二进制 `version` 输出 `0.2.1-rc.3` 且 `file` 为静态链接 |
