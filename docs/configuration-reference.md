@@ -246,13 +246,13 @@ SSRF 地址策略（不可被配置关闭的始终封禁项与 `allow_private` �
 
 | 字段 | 类型 | 默认 | 校验 | 作用 / 说明 |
 |---|---|---|---|---|
-| `log.level` | string | `info` | `debug`\|`info`\|`warn`\|`error` | 主日志级别；可被 `--log-level`/`MCP_HUB_LOG_LEVEL` 覆盖（CLI/env 优先）；SIGHUP 热重载动态生效 |
+| `log.level` | string | `info` | `debug`\|`info`\|`warn`\|`error` | 主日志级别；可被 `--log-level`/`MCP_HUB_LOG_LEVEL` 覆盖（CLI/env 优先）；SIGHUP 热重载动态生效。`debug` 额外输出 HTTP 访问摘要、上游生命周期/初始化耗时/工具刷新、进程启停、熔断器、`find_tools`/`call_tool`/工具调用起止等安全元数据 |
 | `log.format` | string | `json` | `json`\|`text` | 日志格式；修改后需重启生效 |
 | `log.max_field_bytes` | int | `512` | > 0 | 单字段字符串截断长度；修改后需重启生效 |
 | `metrics.enabled` | bool | `true` | bool | 是否暴露 `/metrics`（false → 404） |
 | `metrics.require_auth` | bool | `true` | bool | `/metrics` 是否要求有效 Bearer Token；`false` 时无认证开放但仅允许回环 RemoteAddr（非回环 403）。`auth.enabled=false` 时同样仅回环可访问 |
 
-日志安全约定：不记录 Token/哈希、Authorization、环境变量值、工具参数/结果内容、上游原始错误文本；SDK 日志过滤 `session_id`；上游 URL 的 query/userinfo 在错误日志中剔除。日志级别等详见 [`docs/spec/security.md`](spec/security.md) 第 6 节。
+日志安全约定：不记录 Token/哈希、Authorization、环境变量值、工具参数/结果内容、上游原始 stderr；SDK 日志过滤 `session_id` 及已关闭短流上的无害 `notifications/*` 投递警告；上游 URL 的 query/userinfo 在错误日志中剔除，错误文本截断。DEBUG 字段清单（`tool`、`raw_tool`、`http_status`、`response_bytes`、`tools_count`、`reason`、`result_bytes` 等有界元数据）与禁止项见 [`docs/spec/security.md`](spec/security.md) 第 6 节。
 
 ---
 

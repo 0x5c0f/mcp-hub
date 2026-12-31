@@ -91,7 +91,7 @@ security:
 
 observability:
   log:
-    level: info
+    level: info                    # debug adds HTTP access, upstream lifecycle/timings and safe tool metadata
     format: json
     max_field_bytes: 512
   metrics:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -106,7 +107,16 @@ func (i *Instance) setStateLocked(state string) {
 	if i.state == state {
 		return
 	}
+	prev := i.state
 	i.state = state
+	if i.mgr != nil && i.mgr.logger != nil {
+		i.mgr.logger.Debug("upstream state changed",
+			"upstream", i.label(),
+			"transport", i.spec.Transport,
+			"from", prev,
+			"to", state,
+		)
+	}
 	if i.mgr != nil && i.mgr.metrics != nil {
 		i.mgr.metrics.SetUpstreamState(i.label(), i.spec.Transport, state)
 	}
@@ -219,6 +229,7 @@ func (i *Instance) ensureReady(ctx context.Context) (*mcp.ClientSession, error) 
 }
 
 func (i *Instance) initialize(ctx context.Context, ready chan struct{}) {
+	started := time.Now()
 	// Acquire process slot for stdio before starting.
 	if i.spec.isStdio() {
 		if err := i.mgr.acquireProcessSlot(i); err != nil {
@@ -255,6 +266,24 @@ func (i *Instance) initialize(ctx context.Context, ready chan struct{}) {
 			Upstream:       i.label(),
 		}
 	case "streamable_http", "sse":
+		if i.spec.AllowPrivate && i.mgr.logger != nil {
+			if u, perr := url.Parse(i.spec.URL); perr == nil {
+				port := u.Port()
+				if port == "" {
+					if u.Scheme == "https" {
+						port = "443"
+					} else {
+						port = "80"
+					}
+				}
+				i.mgr.logger.Warn("upstream allow_private enabled",
+					"upstream", i.label(),
+					"transport", i.spec.Transport,
+					"host", u.Hostname(),
+					"port", port,
+				)
+			}
+		}
 		built, err := transport.BuildUpstreamTransport(transport.UpstreamHTTPOptions{
 			Transport:    i.spec.Transport,
 			URL:          i.spec.URL,
@@ -308,9 +337,12 @@ func (i *Instance) initialize(ctx context.Context, ready chan struct{}) {
 		i.finishInit(ready, fmt.Errorf("%w: %w", ErrUnavailable, err), nil, nil)
 		return
 	}
+	connectDur := time.Since(started)
+	listStart := time.Now()
 	lctx, cancel := context.WithTimeout(context.Background(), i.listTimeout())
 	tools, err := i.listAllSerialized(lctx, session)
 	cancel()
+	listDur := time.Since(listStart)
 	if err != nil {
 		_ = session.Close()
 		if i.mgr.metrics != nil {
@@ -352,6 +384,16 @@ func (i *Instance) initialize(ctx context.Context, ready chan struct{}) {
 	}
 	// Publish tools before waking waiters so their subsequent view reads see them.
 	i.publishTools(tools)
+	if i.mgr.logger != nil {
+		i.mgr.logger.Debug("upstream initialized",
+			"upstream", i.label(),
+			"transport", i.spec.Transport,
+			"tools", len(tools),
+			"connect_ms", connectDur.Milliseconds(),
+			"list_ms", listDur.Milliseconds(),
+			"duration_ms", time.Since(started).Milliseconds(),
+		)
+	}
 	if cancelInit != nil {
 		cancelInit()
 	}
@@ -411,7 +453,11 @@ func (i *Instance) finishInit(ready chan struct{}, err error, session *mcp.Clien
 		close(closeReady)
 	}
 	if err != nil && i.mgr != nil && i.mgr.logger != nil {
-		i.mgr.logger.Warn("upstream initialisation failed", "upstream", i.label(), "error", sanitizeErr(err))
+		i.mgr.logger.Warn("upstream initialisation failed",
+			"upstream", i.label(),
+			"transport", i.spec.Transport,
+			"error", sanitizeErr(err),
+		)
 	}
 	// release process slot if still held and no session (failed start/connect)
 	i.mu.Lock()
@@ -526,6 +572,7 @@ func (i *Instance) refreshIfStale(ctx context.Context) {
 	session := i.session
 	listTO := time.Duration(i.spec.ListTimeout)
 	i.mu.Unlock()
+	start := time.Now()
 	lctx, cancel := context.WithTimeout(ctx, listTO)
 	defer cancel()
 	tools, err := i.listAllSerialized(lctx, session)
@@ -538,6 +585,15 @@ func (i *Instance) refreshIfStale(ctx context.Context) {
 			}
 		}
 		i.mu.Unlock()
+		if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+			i.mgr.logger.Debug("upstream tools refresh failed",
+				"upstream", i.label(),
+				"transport", i.spec.Transport,
+				"trigger", "ttl",
+				"duration_ms", time.Since(start).Milliseconds(),
+				"error", sanitizeErr(err),
+			)
+		}
 		return
 	}
 	i.mu.Lock()
@@ -553,6 +609,15 @@ func (i *Instance) refreshIfStale(ctx context.Context) {
 	}
 	i.mu.Unlock()
 	i.publishTools(tools)
+	if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+		i.mgr.logger.Debug("upstream tools refreshed",
+			"upstream", i.label(),
+			"transport", i.spec.Transport,
+			"trigger", "ttl",
+			"tools", len(tools),
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	}
 }
 
 func (i *Instance) onToolListChanged() {
@@ -565,6 +630,7 @@ func (i *Instance) onToolListChanged() {
 		session := i.session
 		listTO := time.Duration(i.spec.ListTimeout)
 		i.mu.Unlock()
+		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), listTO)
 		defer cancel()
 		tools, err := i.listAllSerialized(ctx, session)
@@ -578,6 +644,15 @@ func (i *Instance) onToolListChanged() {
 				i.recordInfraFailureLocked()
 			}
 			i.mu.Unlock()
+			if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+				i.mgr.logger.Debug("upstream tools refresh failed",
+					"upstream", i.label(),
+					"transport", i.spec.Transport,
+					"trigger", "notifications/tools/list_changed",
+					"duration_ms", time.Since(start).Milliseconds(),
+					"error", sanitizeErr(err),
+				)
+			}
 			return
 		}
 		i.mu.Lock()
@@ -593,6 +668,15 @@ func (i *Instance) onToolListChanged() {
 		}
 		i.mu.Unlock()
 		i.publishTools(tools)
+		if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+			i.mgr.logger.Debug("upstream tools refreshed",
+				"upstream", i.label(),
+				"transport", i.spec.Transport,
+				"trigger", "notifications/tools/list_changed",
+				"tools", len(tools),
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+		}
 	}()
 }
 
@@ -611,6 +695,9 @@ func (i *Instance) beforeRequest() error {
 		i.halfProbe = true
 		if i.mgr != nil && i.mgr.metrics != nil {
 			i.mgr.metrics.SetCircuit(i.label(), i.breaker.String())
+		}
+		if i.mgr != nil && i.mgr.logger != nil {
+			i.mgr.logger.Debug("circuit breaker half-open", "upstream", i.label(), "transport", i.spec.Transport)
 		}
 		return nil
 	case breakerHalfOpen:
@@ -638,9 +725,17 @@ func (i *Instance) recordSuccessLocked() {
 		i.cooldown = 30 * time.Second
 	}
 	if i.breaker != breakerClosed || i.failures != 0 {
+		prev := i.breaker
 		i.breaker = breakerClosed
 		if i.mgr != nil && i.mgr.metrics != nil {
 			i.mgr.metrics.SetCircuit(i.label(), i.breaker.String())
+		}
+		if prev != breakerClosed && i.mgr != nil && i.mgr.logger != nil {
+			i.mgr.logger.Debug("circuit breaker closed",
+				"upstream", i.label(),
+				"transport", i.spec.Transport,
+				"previous", prev.String(),
+			)
 		}
 	}
 	i.failures = 0
@@ -656,8 +751,10 @@ func (i *Instance) recordInfraFailureLocked() {
 	}
 	i.failures++
 	if i.breaker == breakerHalfOpen || i.failures >= 5 {
+		prev := i.breaker
 		i.breaker = breakerOpen
 		i.openUntil = time.Now().Add(i.cooldown)
+		retryAfter := time.Until(i.openUntil)
 		i.cooldown *= 2
 		if i.cooldown > 5*time.Minute {
 			i.cooldown = 5 * time.Minute
@@ -667,6 +764,15 @@ func (i *Instance) recordInfraFailureLocked() {
 			if i.mgr.metrics.UpstreamErrors != nil {
 				i.mgr.metrics.UpstreamErrors.WithLabelValues(i.label(), i.spec.Transport, "circuit_open").Inc()
 			}
+		}
+		if i.mgr != nil && i.mgr.logger != nil {
+			i.mgr.logger.Debug("circuit breaker opened",
+				"upstream", i.label(),
+				"transport", i.spec.Transport,
+				"previous", prev.String(),
+				"failures", i.failures,
+				"retry_after_ms", retryAfter.Milliseconds(),
+			)
 		}
 	}
 }
@@ -755,11 +861,27 @@ func (i *Instance) reclaim(reason, newState string) {
 	if sessions := session; sessions != nil {
 		// close outside lock
 		i.mu.Unlock()
+		if i.mgr.logger != nil {
+			i.mgr.logger.Debug("upstream instance reclaimed",
+				"upstream", i.label(),
+				"transport", i.spec.Transport,
+				"reason", reason,
+				"to_state", newState,
+			)
+		}
 		_ = sessions.Close()
 		i.releaseSlot()
 		return
 	}
 	i.mu.Unlock()
+	if i.mgr != nil && i.mgr.logger != nil {
+		i.mgr.logger.Debug("upstream instance reclaimed",
+			"upstream", i.label(),
+			"transport", i.spec.Transport,
+			"reason", reason,
+			"to_state", newState,
+		)
+	}
 	i.releaseSlot()
 	if i.mgr != nil && i.mgr.metrics != nil {
 		i.mgr.metrics.UpstreamErrors.WithLabelValues(i.label(), i.spec.Transport, reason).Inc()
@@ -820,6 +942,9 @@ func (i *Instance) Stop() {
 			close(i.stoppedCh)
 		}
 		i.mu.Unlock()
+		if i.mgr != nil && i.mgr.logger != nil {
+			i.mgr.logger.Debug("upstream instance stopped", "upstream", i.label(), "transport", i.spec.Transport)
+		}
 	})
 }
 

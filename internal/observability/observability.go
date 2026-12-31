@@ -105,8 +105,35 @@ func (sdkLeveler) Level() slog.Level {
 	return l
 }
 
+type sdkFilterHandler struct{ slog.Handler }
+
+func (h sdkFilterHandler) Handle(ctx context.Context, r slog.Record) error {
+	if isBenignSDKRecord(r.Message) {
+		return nil
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h sdkFilterHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	return sdkFilterHandler{h.Handler.WithAttrs(as)}
+}
+
+func (h sdkFilterHandler) WithGroup(name string) slog.Handler {
+	return sdkFilterHandler{h.Handler.WithGroup(name)}
+}
+
+// isBenignSDKRecord drops a known-harmless SDK warning: tools/list_changed
+// notifications emitted for short-lived stateless request streams that have
+// already closed (no subscriber is connected). Real delivery failures still
+// surface normally.
+func isBenignSDKRecord(msg string) bool {
+	return strings.Contains(msg, "notifications/") &&
+		strings.Contains(msg, "undelivered message: stream not connected or already closed")
+}
+
 // NewSDKLogger builds a logger for the go-sdk internals that drops
-// session identifiers from log records.
+// session identifiers from log records and filters benign undelivered
+// list_changed warnings for already-closed short-lived streams.
 func NewSDKLogger(level, format string, maxFieldBytes int) *slog.Logger {
 	// SDK lifecycle logs are noisy and carry session ids; only surface
 	// warnings and errors (and always with session fields stripped).
@@ -140,7 +167,7 @@ func NewSDKLogger(level, format string, maxFieldBytes int) *slog.Logger {
 	} else {
 		h = slog.NewJSONHandler(w, opts)
 	}
-	return slog.New(h)
+	return slog.New(sdkFilterHandler{h})
 }
 
 var urlRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
@@ -335,6 +362,24 @@ func (m *Metrics) ObserveRequest(profile, method, result string, d time.Duration
 
 // SlogWriter routes standard-library log output (if any) through a discard sink.
 var _ = io.Discard
+
+type loggerKey struct{}
+
+// ContextWithLogger stores a request-scoped logger in ctx.
+func ContextWithLogger(ctx context.Context, l *slog.Logger) context.Context {
+	if l == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, loggerKey{}, l)
+}
+
+// LoggerFromContext returns the logger stored in ctx, or fallback.
+func LoggerFromContext(ctx context.Context, fallback *slog.Logger) *slog.Logger {
+	if l, ok := ctx.Value(loggerKey{}).(*slog.Logger); ok && l != nil {
+		return l
+	}
+	return fallback
+}
 
 // WithRequestID returns a logger bound with request_id.
 func WithRequestID(l *slog.Logger, id string) *slog.Logger {

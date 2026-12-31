@@ -108,6 +108,10 @@ func NewRouter(mgr *upstream.Manager, logger *slog.Logger, metrics *observabilit
 	return r
 }
 
+func (r *Router) loggerFor(ctx context.Context) *slog.Logger {
+	return observability.LoggerFromContext(ctx, r.logger)
+}
+
 // UpdateConfig refreshes per-profile limiters from a new snapshot.
 func (r *Router) UpdateConfig(loaded *config.Loaded) {
 	lim := map[string]*profileLimiter{}
@@ -209,16 +213,16 @@ func (r *Router) Call(ctx context.Context, exposedName string, rawArgs json.RawM
 		def, ok = ev.VisibleByExposed[exposedName]
 	}
 	if !ok {
-		r.logToolEvent(profileName, "", exposedName, "denied", "unknown_tool")
+		r.logToolEvent(ctx, profileName, "", exposedName, "denied", "unknown_tool")
 		return nil, rpcInvalidParams(unknownToolMsg(exposedName))
 	}
 	if !ev.IsDirect(def.Key) {
-		r.logToolEvent(profileName, def.Key.Upstream, exposedName, "denied", "collapsed_hidden")
+		r.logToolEvent(ctx, profileName, def.Key.Upstream, exposedName, "denied", "collapsed_hidden")
 		return nil, rpcInvalidParams(unknownToolMsg(exposedName))
 	}
 	res, ae := r.invoke(ctx, profileName, ev, def, rawArgs)
 	if ae != nil {
-		r.logToolEvent(profileName, def.Key.Upstream, exposedName, "error", ae.Reason)
+		r.logToolEvent(ctx, profileName, def.Key.Upstream, exposedName, "error", ae.Reason)
 		if ae.Code == -1 {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -241,16 +245,53 @@ func unknownToolMsg(name string) string {
 	return fmt.Sprintf("unknown tool %q", name)
 }
 
-func (r *Router) logToolEvent(profile, up, tool, result, reason string) {
+func (r *Router) logToolEvent(ctx context.Context, profile, up, tool, result, reason string) {
 	fields := []any{"profile", profile, "upstream", up, "tool", tool, "result", result, "reason", reason}
-	if r.logger != nil {
-		r.logger.Warn("tool call", fields...)
+	if log := r.loggerFor(ctx); log != nil {
+		log.Warn("tool call", fields...)
 	}
 }
 
 // invoke performs schema validation, limits and the upstream call.
 func (r *Router) invoke(ctx context.Context, profileName string,
-	ev *profile.Evaluation, def registry.ToolDef, rawArgs json.RawMessage) (*mcp.CallToolResult, *AppError) {
+	ev *profile.Evaluation, def registry.ToolDef, rawArgs json.RawMessage) (out *mcp.CallToolResult, appErrOut *AppError) {
+
+	start := time.Now()
+	log := r.loggerFor(ctx)
+	debug := log != nil && log.Enabled(ctx, slog.LevelDebug)
+	if debug {
+		log.Debug("tool call start",
+			"profile", profileName,
+			"upstream", def.Key.Upstream,
+			"tool", def.ExposedName,
+			"raw_tool", def.Key.Tool,
+		)
+	}
+	resultBytes := int64(-1)
+	defer func() {
+		if !debug {
+			return
+		}
+		attrs := []any{
+			"profile", profileName,
+			"upstream", def.Key.Upstream,
+			"tool", def.ExposedName,
+			"raw_tool", def.Key.Tool,
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if appErrOut != nil {
+			attrs = append(attrs, "result", "error", "reason", appErrOut.Reason)
+		} else {
+			attrs = append(attrs, "result", "ok")
+			if out != nil {
+				attrs = append(attrs, "is_error", out.IsError)
+			}
+			if resultBytes >= 0 {
+				attrs = append(attrs, "result_bytes", resultBytes)
+			}
+		}
+		log.Debug("tool call complete", attrs...)
+	}()
 
 	args, err := decodeArguments(rawArgs)
 	if err != nil {
@@ -311,10 +352,13 @@ func (r *Router) invoke(ctx context.Context, profileName string,
 		return nil, appErr(CodeUnsupportedCap, "upstream requires client input which is not supported", "mrtr_unsupported")
 	}
 	filterResultMeta(res)
-	if loaded != nil {
-		b, err := json.Marshal(res)
-		if err == nil && int64(len(b)) > loaded.Vals.MaxCallResultBytes {
-			return nil, appErr(CodeResultTooLarge, "tool result too large", "result_too_large")
+	if loaded != nil || debug {
+		b, merr := json.Marshal(res)
+		if merr == nil {
+			resultBytes = int64(len(b))
+			if loaded != nil && resultBytes > loaded.Vals.MaxCallResultBytes {
+				return nil, appErr(CodeResultTooLarge, "tool result too large", "result_too_large")
+			}
 		}
 	}
 	if r.metrics != nil {
@@ -506,6 +550,8 @@ type findArgs struct {
 }
 
 func (r *Router) handleFind(ctx context.Context, profileName string, ev *profile.Evaluation, view *registry.View, loaded *config.Loaded, raw json.RawMessage) (*mcp.CallToolResult, error) {
+	start := time.Now()
+	log := r.loggerFor(ctx)
 	trim := bytes.TrimSpace(raw)
 	if len(trim) == 0 || bytes.Equal(trim, []byte("null")) {
 		trim = []byte("{}")
@@ -531,6 +577,24 @@ func (r *Router) handleFind(ctx context.Context, profileName string, ev *profile
 	for {
 		out, err := findToolResult(res)
 		if err == nil && int64(len(out.text)) <= loaded.Vals.MaxCallResultBytes {
+			if log != nil && log.Enabled(ctx, slog.LevelDebug) {
+				effective := params.Limit
+				if effective == 0 {
+					effective = loaded.Vals.SearchDefaultLimit
+				}
+				log.Debug("find_tools complete",
+					"profile", profileName,
+					"server", fa.Server,
+					"query_bytes", len(fa.Query),
+					"limit", effective,
+					"returned", len(res.Tools),
+					"total", res.Total,
+					"has_next_cursor", res.NextCursor != "",
+					"suggestions", len(res.Suggestions),
+					"result_bytes", len(out.text),
+					"duration_ms", time.Since(start).Milliseconds(),
+				)
+			}
 			return out.result, nil
 		}
 		if len(res.Tools) <= 1 {
@@ -611,6 +675,15 @@ func (r *Router) handleCallTool(ctx context.Context, profileName string, ev *pro
 			return nil, rpcInvalidParams("invalid params: arguments must be an object")
 		}
 	}
+	if log := r.loggerFor(ctx); log != nil && log.Enabled(ctx, slog.LevelDebug) {
+		log.Debug("call_tool request",
+			"profile", profileName,
+			"server", ca.Server,
+			"tool", ca.Tool,
+			"name", ca.Name,
+			"arguments_bytes", len(bytes.TrimSpace(ca.Arguments)),
+		)
+	}
 
 	resolve := func() (registry.ToolDef, bool) {
 		var def registry.ToolDef
@@ -636,13 +709,13 @@ func (r *Router) handleCallTool(ctx context.Context, profileName string, ev *pro
 		def, found = resolve()
 	}
 	if !found {
-		r.logToolEvent(profileName, ca.Server, ca.Tool, "denied", "unknown_tool")
+		r.logToolEvent(ctx, profileName, ca.Server, ca.Tool, "denied", "unknown_tool")
 		return toolError("tool not found or not permitted"), nil
 	}
 	// call_tool can call any visible tool; no directness restriction.
 	res, ae := r.invoke(ctx, profileName, ev, def, ca.Arguments)
 	if ae != nil {
-		r.logToolEvent(profileName, def.Key.Upstream, def.ExposedName, "error", ae.Reason)
+		r.logToolEvent(ctx, profileName, def.Key.Upstream, def.ExposedName, "error", ae.Reason)
 		if ae.Code == -1 {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

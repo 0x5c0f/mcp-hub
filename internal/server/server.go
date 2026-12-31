@@ -38,6 +38,12 @@ type ctxKey int
 
 const requestIDKey ctxKey = 1
 
+// internalRequestIDHeader carries the per-HTTP-request id through the SDK's
+// long-lived stateful session context (which otherwise retains only the
+// initialize request's context). It is set by this server on every incoming
+// request and is never forwarded to upstreams or logged.
+const internalRequestIDHeader = "X-Mcp-Hub-Internal-Request-Id"
+
 type profileServer struct {
 	srv   *mcp.Server
 	tools map[string]string // exposed name -> signature
@@ -291,10 +297,11 @@ func (s *Server) rootHandler() http.Handler {
 		tw := &trackingWriter{ResponseWriter: w}
 		w = tw
 		w.Header().Set("X-Request-Id", reqID)
+		r.Header.Set(internalRequestIDHeader, reqID)
 		ctx := context.WithValue(r.Context(), requestIDKey, reqID)
 		loaded := s.cfg.Load()
 		ctx = auth.WithLoaded(ctx, loaded)
-		// panic recover
+		// panic recover + debug HTTP access log
 		defer func() {
 			if rec := recover(); rec != nil {
 				if s.logger != nil {
@@ -303,6 +310,20 @@ func (s *Server) rootHandler() http.Handler {
 				if !tw.wrote {
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 				}
+			}
+			if s.logger != nil {
+				status := tw.status
+				if status == 0 {
+					status = http.StatusOK
+				}
+				s.logger.Debug("http request",
+					"request_id", reqID,
+					"http_method", r.Method,
+					"http_path", r.URL.Path,
+					"http_status", status,
+					"response_bytes", tw.bytes,
+					"duration_ms", time.Since(start).Milliseconds(),
+				)
 			}
 		}()
 		r = r.WithContext(ctx)
@@ -330,19 +351,27 @@ func (s *Server) rootHandler() http.Handler {
 
 type trackingWriter struct {
 	http.ResponseWriter
-	wrote bool
+	wrote  bool
+	status int
+	bytes  int64
 }
 
 func (t *trackingWriter) WriteHeader(code int) {
 	if !t.wrote {
 		t.wrote = true
+		t.status = code
 	}
 	t.ResponseWriter.WriteHeader(code)
 }
 
 func (t *trackingWriter) Write(b []byte) (int, error) {
-	t.wrote = true
-	return t.ResponseWriter.Write(b)
+	if !t.wrote {
+		t.wrote = true
+		t.status = http.StatusOK
+	}
+	n, err := t.ResponseWriter.Write(b)
+	t.bytes += int64(n)
+	return n, err
 }
 
 func (t *trackingWriter) Flush() {
@@ -644,6 +673,21 @@ func (s *Server) observeMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		start := time.Now()
 		ctx = s.currentRequestContext(ctx)
+		rid, _ := ctx.Value(requestIDKey).(string)
+		if req != nil {
+			if extra := req.GetExtra(); extra != nil && extra.Header != nil {
+				if cur := extra.Header.Get(internalRequestIDHeader); cur != "" {
+					rid = cur
+				}
+			}
+		}
+		log := s.logger
+		if log != nil {
+			// Attach a request-scoped logger so router/manager debug logs can
+			// be correlated with this MCP request via request_id.
+			log = log.With("request_id", rid)
+			ctx = observability.ContextWithLogger(ctx, log)
+		}
 		profile := auth.ProfileFromContext(ctx)
 		if method == "tools/list" || method == "tools/call" {
 			s.mgr.EnsureAllForProfile(ctx, profile)
@@ -651,27 +695,98 @@ func (s *Server) observeMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		res, err := next(ctx, method, req)
 		result := "ok"
 		errCode := ""
+		reason := ""
 		if err != nil {
 			result = "error"
 			errCode = errorCodeString(err)
+			reason = errorReason(err)
 		}
 		if s.metrics != nil {
 			s.metrics.ObserveRequest(profile, method, result, time.Since(start))
 		}
-		if s.logger != nil {
-			rid, _ := ctx.Value(requestIDKey).(string)
-			s.logger.Info("mcp request",
-				"request_id", rid,
+		if log != nil {
+			tool, debugFields := describeMCPRequest(req, res)
+			attrs := []any{
 				"profile", profile,
 				"method", method,
 				"duration_ms", time.Since(start).Milliseconds(),
 				"result", result,
 				"error_code", errCode,
-			)
+			}
+			if tool != "" {
+				attrs = append(attrs, "tool", tool)
+			}
+			if reason != "" {
+				attrs = append(attrs, "error_reason", reason)
+			}
+			if log.Enabled(ctx, slog.LevelDebug) {
+				attrs = append(attrs, debugFields...)
+			}
+			log.Info("mcp request", attrs...)
 		}
-		_ = res
 		return res, err
 	}
+}
+
+// describeMCPRequest returns the exposed tool name for tools/call and
+// level-appropriate safe metadata. It never inspects or logs arguments or
+// result payloads.
+func describeMCPRequest(req mcp.Request, res mcp.Result) (string, []any) {
+	var tool string
+	var fields []any
+	if req != nil {
+		switch p := req.GetParams().(type) {
+		case *mcp.CallToolParams:
+			if p != nil {
+				tool = p.Name
+			}
+		case *mcp.CallToolParamsRaw:
+			if p != nil {
+				tool = p.Name
+			}
+		case *mcp.InitializeParams:
+			if p != nil {
+				if p.ProtocolVersion != "" {
+					fields = append(fields, "protocol_version", p.ProtocolVersion)
+				}
+				if p.ClientInfo != nil {
+					fields = append(fields, "client", p.ClientInfo.Name)
+					if p.ClientInfo.Version != "" {
+						fields = append(fields, "client_version", p.ClientInfo.Version)
+					}
+				}
+			}
+		}
+	}
+	if res != nil {
+		switch r := res.(type) {
+		case *mcp.ListToolsResult:
+			if r != nil {
+				fields = append(fields, "tools_count", len(r.Tools), "has_next_cursor", r.NextCursor != "")
+			}
+		case *mcp.CallToolResult:
+			if r != nil {
+				fields = append(fields, "is_error", r.IsError)
+			}
+		}
+	}
+	return tool, fields
+}
+
+// errorReason extracts the controlled reason from an application JSON-RPC
+// error's data object (never the free-form message).
+func errorReason(err error) string {
+	var je *jsonrpc.Error
+	if !errors.As(err, &je) || len(je.Data) == 0 {
+		return ""
+	}
+	var d struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(je.Data, &d) != nil {
+		return ""
+	}
+	return d.Reason
 }
 
 func errorCodeString(err error) string {

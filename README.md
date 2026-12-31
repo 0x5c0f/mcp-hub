@@ -346,7 +346,7 @@ TLS 终止/反向代理场景：
 
 ## 可观测性
 
-- 日志：结构化 JSON（或 `text`），字段含 `request_id`、`profile`、`method`、`duration_ms`、`result`、`error_code`；**不记录** Token/哈希、Authorization、环境变量、工具参数、工具结果内容、上游原始错误文本（上游 URL 的 query/userinfo 也会在错误日志中剔除）。响应头带 `X-Request-Id`。SIGHUP 热重载会更新日志级别（`observability.log.level`）。
+- 日志：结构化 JSON（或 `text`），字段含 `request_id`、`profile`、`method`、`duration_ms`、`result`、`error_code`；`tools/call` 额外带 `tool`/`error_reason` 等安全元数据。DEBUG（`observability.log.level: debug` 或 `--log-level debug`）额外输出：HTTP 访问摘要（状态/字节/耗时）、上游状态流转与初始化/工具刷新耗时、进程启动退出/reclaim、熔断器状态、`find_tools`/`call_tool`/`tool call start|complete`（上游/工具名/耗时/结果字节数）。**不记录** Token/哈希、Authorization、环境变量、工具参数与结果内容、上游原始 stderr；上游错误文本经 `SanitizeError` 去除 URL userinfo/query 并截断。响应头带 `X-Request-Id`。SIGHUP 热重载会更新日志级别（`observability.log.level`）。
 - 日志轮转：内置不自动切割 `--log-file` / Windows 服务 `mcp-hub.log`；Linux 请使用 logrotate（见 `docs/deployment.md`），Windows 请使用任务计划或外部日志采集轮转，避免磁盘占满。
 - 指标（`/metrics`，默认需要 Token，`observability.metrics.require_auth`）：`mcp_hub_requests_total`、`mcp_hub_request_duration_seconds`、`mcp_hub_upstream_status`、`mcp_hub_upstream_errors_total`、`mcp_hub_active_processes`、`mcp_hub_active_requests`、`mcp_hub_tools_total`、`mcp_hub_circuit_breaker_state`，另有 `mcp_hub_config_reload_total`、`mcp_hub_process_starts_total`、`mcp_hub_tool_calls_total`。Label 仅含受控维度（profile/upstream/transport/method/result/state/reason），不使用 Token 或 request_id。
 - 健康检查：

@@ -81,11 +81,18 @@ func (t *StdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	t.mu.Lock()
 	t.last = c
 	t.mu.Unlock()
+	if t.Logger != nil {
+		t.Logger.Debug("stdio process started", "upstream", t.Upstream, "pid", tree.PID())
+	}
 	go c.readLoop()
 	go func() {
 		<-tree.Exited()
+		err := exitErr(tree.WaitErr())
 		// Ensure Read unblocks after process exit.
-		c.finish(fmt.Errorf("upstream process exited: %w", exitErr(tree.WaitErr())))
+		if t.Logger != nil {
+			t.Logger.Debug("stdio process exited", "upstream", t.Upstream, "pid", tree.PID(), "error", err.Error())
+		}
+		c.finish(fmt.Errorf("upstream process exited: %w", err))
 	}()
 	return c, nil
 }
@@ -254,6 +261,9 @@ func (c *stdioConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 
 func (c *stdioConn) Close() error {
 	c.closeOnce.Do(func() {
+		if c.tr.Logger != nil {
+			c.tr.Logger.Debug("stdio connection closing", "upstream", c.tr.Upstream, "pid", c.tree.PID())
+		}
 		close(c.closedCh)
 		_ = c.tree.Stdin().Close()
 		c.tree.Stop()

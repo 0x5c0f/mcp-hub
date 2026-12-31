@@ -204,6 +204,7 @@ security:
 observability:
   log:
     # debug | info | warn | error；SIGHUP 热重载可动态调整主日志级别
+    # debug 额外输出 HTTP 访问摘要、上游生命周期/耗时、工具调用元数据（不含参数/结果内容）
     level: info
     # json | text
     format: json

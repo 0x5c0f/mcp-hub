@@ -181,7 +181,9 @@ Token (name, token_hash, profile, disabled)
 
 ### 6.1 日志（slog 结构化）
 
-允许字段：`ts`、`level`、`request_id`（每 HTTP 请求随机生成，响应头 `X-Request-Id`）、`profile`、`upstream`、`method`（受控枚举）、`duration_ms`、`error_code`、`result`。传给 go-sdk 的 SDK logger 会先滤除 `session_id` 等会话标识字段，再按同一级别/截断规则输出。
+允许字段：`ts`、`level`、`request_id`（每 HTTP 请求随机生成，响应头 `X-Request-Id`）、`profile`、`upstream`、`transport`、`scope`、`method`（受控枚举）、`tool`/`raw_tool`（工具暴露名/上游原名，不含参数）、`server`、`state`/`from`/`to`、`duration_ms`、`connect_ms`、`list_ms`、`result`、`reason`/`error_reason`、`error_code`、`error`（经 `SanitizeError` 去除 URL userinfo/query、换行折叠并截断）、`is_error`、`result_bytes`、`response_bytes`、`tools_count`、`has_next_cursor`、`total`/`returned`/`suggestions`、`client`/`client_version`/`protocol_version`、`http_method`/`http_path`（不含 query）/`http_status`、`pid`、`tools`、`trigger`、`count`、`attempt` 等有界元数据。DEBUG 模式额外记录 HTTP 访问摘要、上游状态流转/初始化耗时/工具刷新/熔断器、`find_tools`/`call_tool`/`tool call start|complete`、stdout 子进程启动退出等流程元数据；字段值均受 `log.max_field_bytes` 截断。
+
+传给 go-sdk 的 SDK logger 会先滤除 `session_id` 等会话标识字段，再按同一级别/截断规则输出，并过滤一种已知无害噪声：短生命周期 stateless 流关闭后 SDK 报出的 `notifications/*` `undelivered message: stream not connected or already closed` 警告（真实投递失败仍会输出）。
 
 禁止记录：
 

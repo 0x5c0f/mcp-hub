@@ -99,6 +99,7 @@ func (m *Manager) Reconcile(loaded *config.Loaded) {
 	newInstances := map[string]*Instance{}
 	newSubs := map[*Instance][]subRef{}
 	keptKeys := map[string]bool{}
+	createdCount, reusedCount := 0, 0
 
 	profileNames := make([]string, 0, len(loaded.Profiles))
 	for p := range loaded.Profiles {
@@ -148,9 +149,11 @@ func (m *Manager) Reconcile(loaded *config.Loaded) {
 				// reuse (from old pool or an earlier upstream in this same reconcile)
 				sp := buildSpec(eff, u.Name, scope, u.Name, vals)
 				inst.updatePolicy(sp)
+				reusedCount++
 			} else {
 				sp := buildSpec(eff, u.Name, scope, u.Name, vals)
 				inst = newInstance(m, key, sp)
+				createdCount++
 			}
 			keptKeys[key] = true
 			newInstances[key] = inst
@@ -204,15 +207,24 @@ func (m *Manager) Reconcile(loaded *config.Loaded) {
 	m.mu.Unlock()
 
 	// Stop obsolete instances asynchronously (drain in-flight first).
+	drainedCount := 0
 	for key, inst := range oldInstances {
 		if keptKeys[key] {
 			continue
 		}
+		drainedCount++
 		go m.drainAndStop(inst, vals.UpstreamDrainTimeout)
 	}
 
 	if m.logger != nil {
-		m.logger.Debug("upstream reconcile complete", "entries", len(newEntries), "instances", len(newInstances), "max_processes", vals.MaxProcesses)
+		m.logger.Debug("upstream reconcile complete",
+			"entries", len(newEntries),
+			"instances", len(newInstances),
+			"created", createdCount,
+			"reused", reusedCount,
+			"drained", drainedCount,
+			"max_processes", vals.MaxProcesses,
+		)
 	}
 	m.RebuildView()
 }
@@ -264,11 +276,22 @@ func (m *Manager) drainAndStop(inst *Instance, timeout time.Duration) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	if m.logger != nil {
+		m.logger.Debug("draining obsolete upstream instance",
+			"upstream", inst.label(),
+			"transport", inst.spec.Transport,
+			"drain_timeout_ms", timeout.Milliseconds(),
+			"busy", inst.Busy(),
+		)
+	}
 	deadline := time.Now().Add(timeout)
 	for inst.Busy() > 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	inst.Stop()
+	if m.logger != nil {
+		m.logger.Debug("upstream instance drained", "upstream", inst.label(), "transport", inst.spec.Transport)
+	}
 	m.mu.Lock()
 	if m.instances[inst.key] == inst {
 		delete(m.instances, inst.key)
@@ -342,8 +365,10 @@ func (m *Manager) CallTool(ctx context.Context, upstream, profile, rawTool strin
 func (m *Manager) EnsureAllForProfile(ctx context.Context, profile string) {
 	m.mu.Lock()
 	type target struct {
-		inst    *Instance
-		timeout time.Duration
+		inst      *Instance
+		timeout   time.Duration
+		upstream  string
+		transport string
 	}
 	var targets []target
 	for _, rt := range m.entries {
@@ -352,31 +377,60 @@ func (m *Manager) EnsureAllForProfile(ctx context.Context, profile string) {
 		}
 		scope := registry.Scope(rt.Eff.Isolation, profile)
 		if inst := rt.Instances[scope]; inst != nil {
-			targets = append(targets, target{inst: inst, timeout: rt.Eff.ListTimeout})
+			targets = append(targets, target{
+				inst:      inst,
+				timeout:   rt.Eff.ListTimeout,
+				upstream:  rt.Eff.Config.Name,
+				transport: rt.Eff.Config.Transport,
+			})
 		}
 	}
 	m.mu.Unlock()
-	if m.logger != nil {
-		m.logger.Debug("ensuring upstream tools", "profile", profile, "targets", len(targets))
+
+	// Tool definitions are cached within TTL; avoid restarting an idle/evicted
+	// process just to list tools. Only log when an actual refresh/init is needed.
+	var work []target
+	for _, t := range targets {
+		if !t.inst.cacheFresh() {
+			work = append(work, t)
+		}
+	}
+	if len(work) == 0 {
+		return
+	}
+	log := observability.LoggerFromContext(ctx, m.logger)
+	if log != nil {
+		log.Debug("ensuring upstream tools", "profile", profile, "targets", len(targets), "refresh", len(work))
 	}
 	var wg sync.WaitGroup
-	for _, t := range targets {
-		if t.inst.cacheFresh() {
-			// Tool definitions are cached within TTL; avoid restarting an
-			// idle/evicted process just to list tools.
-			continue
-		}
+	for _, t := range work {
 		wg.Add(1)
 		go func(t target) {
 			defer wg.Done()
+			start := time.Now()
 			to := t.timeout
 			if to <= 0 {
 				to = 30 * time.Second
 			}
 			cctx, cancel := context.WithTimeout(ctx, to)
 			defer cancel()
-			if _, err := t.inst.ensureReady(cctx); err == nil {
+			_, err := t.inst.ensureReady(cctx)
+			if err == nil {
 				t.inst.refreshIfStale(cctx)
+			}
+			if log != nil && log.Enabled(ctx, slog.LevelDebug) {
+				attrs := []any{
+					"profile", profile,
+					"upstream", t.upstream,
+					"transport", t.transport,
+					"duration_ms", time.Since(start).Milliseconds(),
+				}
+				if err != nil {
+					attrs = append(attrs, "result", "error", "error", sanitizeErr(err))
+				} else {
+					attrs = append(attrs, "result", "ok")
+				}
+				log.Debug("upstream ensure complete", attrs...)
 			}
 		}(t)
 	}
