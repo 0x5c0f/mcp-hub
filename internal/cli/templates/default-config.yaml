@@ -6,9 +6,9 @@
 version: 1
 
 server:
-  listen: "127.0.0.1:8080"       # CLI override: mcp-hub serve --listen 0.0.0.0:8080
+  listen: "127.0.0.1:8080"       # 实际绑定地址；CLI 覆盖：mcp-hub serve --listen 0.0.0.0:8080
   mcp_path: "/mcp"
-  allow_remote: false            # must be true for non-loopback listen (requires auth + token)
+  allow_remote: false            # 仅是非回环监听的安全确认开关（不改变 listen）；非回环 listen 必须为 true，且需 auth + token
   allowed_hosts: []              # derived from listen when empty; add public hostnames behind a proxy
   allowed_origins: []            # browser Origin whitelist (same-origin always allowed)
   max_request_body_bytes: 1048576
@@ -23,8 +23,11 @@ server:
 
 auth:
   # Default is loopback-only without bearer auth for quick local start.
-  # For remote access: enable auth, run `mcp-hub token generate --name laptop --profile default`,
-  # and paste the printed token_hash into auth.tokens below.
+  # For remote access you must do ALL of:
+  #   1) change server.listen to a non-loopback address (e.g. "0.0.0.0:8080")
+  #   2) set server.allow_remote: true and configure server.allowed_hosts
+  #   3) enable auth, run `mcp-hub token generate --name laptop --profile default`,
+  #      and paste the printed token_hash into auth.tokens below (disabled: false)
   enabled: false
   tokens:
     - name: laptop

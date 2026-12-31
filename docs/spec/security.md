@@ -21,7 +21,8 @@
 
 - 默认 `server.listen: 127.0.0.1:8080`。
 - 启动校验（`check-config` 与 `serve` 共用）：
-  - 若 `listen` 非回环地址（不是 `127.0.0.0/8`、`::1`、`localhost`）：
+  - **`listen` 是实际绑定地址；`allow_remote` 只是非回环监听的安全确认开关，不会把回环地址变成对外地址。**
+- 若 `listen` 非回环地址（不是 `127.0.0.0/8`、`::1`、`localhost`）：
     - 必须 `server.allow_remote: true`；
     - 必须 `auth.enabled: true` 且至少存在一个未禁用且 `token_hash` 合法的 Token；
     - 否则拒绝启动，退出码非 0，错误信息可读。

@@ -53,7 +53,18 @@ cp docs/config-template.yaml ./mcp-hub.yaml
   - `${FILE:/abs/path}`：读取普通文件（会跟随符号链接后检查目标为普通文件；≤64 KiB，去单个末尾 `\n` 或 `\r\n`，含 NUL 拒绝，读取有硬上限）；仅允许在配置校验阶段解析，不写日志。
   - 展开结果**不再递归展开**；不进入日志/指标/健康检查；实例复用键仅使用其哈希摘要。
   - 其他字段出现 `${...}` 按普通字符串处理（不展开）。
-- `check-config` 退出码：`0` 有效；`2` 配置错误/文件不存在。`serve` 启动失败退出码 `1`。
+- `check-config` 退出码：`0` 有效；`2` 配置错误/文件不存在。`serve` 启动失败退出码 `1`。warnings 打印到 stderr（`--json` 时输出在 `warnings` 字段）。
+
+### 0.3 `listen` 与 `allow_remote` 的关系（常见疑问）
+
+- **`listen` 决定真实监听地址**：`127.0.0.1:8080` 只监听本机回环；`0.0.0.0:8080` / `192.168.x.x:8080` 等非回环地址才会对外可达。
+- **`allow_remote` 不改地址，只是一道安全确认闸门**：当且仅当 `listen` 是非回环地址时它必须为 `true`（并连带强制 `auth.enabled: true` + 至少一个有效 Token）。它用于避免“把 listen 改成 0.0.0.0 却未明确确认对外暴露”的误操作。
+- 因此**对外提供服务**需要同时满足四件事（缺一不可）：
+  1. `server.listen: "0.0.0.0:8080"`（或指定 IP/主机名）
+  2. `server.allow_remote: true`
+  3. `auth.enabled: true` + 至少一个未禁用 `token_hash`
+  4. `server.allowed_hosts`（`0.0.0.0`/`::` 时必填，如 `["127.0.0.1","hub.example.com"]`；按需配置 `allowed_origins`）
+- 只改 `allow_remote: true` 但 `listen` 仍是 `127.0.0.1:8080`：服务仍只监听本机（`check-config`/`serve` 会给出 warning 提示）。反过来，只改 `listen: "0.0.0.0:8080"` 而 `allow_remote: false`：配置校验失败并提示需要 `allow_remote: true`。
 
 ---
 
@@ -330,9 +341,9 @@ upstreams:
 ```yaml
 version: 1
 server:
-  listen: "0.0.0.0:8080"
-  allow_remote: true
-  allowed_hosts: ["hub.example.com"]
+  listen: "0.0.0.0:8080"          # 1) 实际绑定到对外地址
+  allow_remote: true              # 2) 安全确认闸门（需配合 auth+token）
+  allowed_hosts: ["hub.example.com"] # 4) Host 白名单（0.0.0.0 必填）
   allowed_origins: ["https://app.example.com"]
 auth:
   enabled: true
@@ -403,7 +414,7 @@ upstreams:
 - 常用 `check-config` 错误：`version missing/unsupported`、`unknown field`、`duplicate key`、`invalid name`、`duplicate name`、`unknown profile`、`invalid token_hash`、`server.listen: non-loopback ... requires ...`、`upstreams[].url: scheme must be http or https`、`upstreams[].command: required for stdio transport`、`env_whitelist: invalid env var name`、`unresolved reference ${ENV:...}`。
 - 自检清单：
   1. `version: 1` 且无未知字段；
-  2. 非回环监听 → `allow_remote: true` + `auth.enabled: true` + 有效 Token + 正确 `allowed_hosts`；
+  2. 对外提供服务（四者必须同时满足）→ `server.listen` 改为非回环地址（如 `0.0.0.0:8080`）+ `allow_remote: true` + `auth.enabled: true` 与有效 Token + 正确 `allowed_hosts`；`allow_remote` 本身不会改变监听地址；
   3. 已为客户端生成 Token 明文并把 `token_hash` 写入配置；
   4. Profile 的 `allow_upstreams`/`allow_tools` 覆盖目标上游与工具（注意显式 `[]` 语义）；
   5. stdio 上游命令/参数正确，`cwd` 与可写 `HOME`/缓存权限满足；Windows 路径与 `.cmd` 注意；

@@ -304,9 +304,12 @@ func buildLoaded(c *Config) (*Loaded, error) {
 		}
 	}
 	loopback := isLoopbackHost(host)
-	remote := !loopback || v.AllowRemote && host == "0.0.0.0"
-	// allow_remote with loopback address is harmless; remote listen requires the gate.
+	// listen chooses the bind address; allow_remote is only the explicit safety
+	// confirmation required for non-loopback binds (it never changes listen).
 	nonLoopback := !loopback
+	if v.AllowRemote && loopback {
+		l.Warnings = append(l.Warnings, "server.allow_remote is true but server.listen is loopback; allow_remote only confirms a non-loopback listen and does not change the bind address")
+	}
 	if nonLoopback {
 		if !v.AllowRemote {
 			ps.addf("server.listen: non-loopback address %q requires server.allow_remote: true", v.Listen)
@@ -325,7 +328,6 @@ func buildLoaded(c *Config) (*Loaded, error) {
 			ps.addf("server.listen: non-loopback address %q requires at least one enabled token", v.Listen)
 		}
 	}
-	_ = remote
 	if !strings.HasPrefix(v.MCPPath, "/") || len(v.MCPPath) > 1 && strings.HasSuffix(v.MCPPath, "/") {
 		ps.addf("server.mcp_path: must start with / and not end with /")
 	}

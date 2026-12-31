@@ -24,7 +24,7 @@
 |---|---|---|---|
 | `listen` | string | `127.0.0.1:8080` | 监听地址；非回环地址需 `allow_remote: true` + `auth.enabled: true` + ≥1 个未禁用 Token |
 | `mcp_path` | string | `/mcp` | MCP 入口路径，必须以 `/` 开头且非 `/healthz`、`/readyz`、`/metrics` |
-| `allow_remote` | bool | `false` | 显式允许非回环监听 |
+| `allow_remote` | bool | `false` | 非回环监听的安全确认开关（不改变监听地址；`listen` 非回环时必须为 `true`；回环时设为 `true` 仅产生 warning） |
 | `allowed_hosts` | []string | 派生值 | Host 头白名单（不带端口）；默认含 `listen` 主机 + 回环时 `localhost`/`127.0.0.1`/`[::1]`；反向代理需显式配置 |
 | `allowed_origins` | []string | `[]` | 允许的浏览器 Origin 精确列表（如 `https://app.example.com`）；同源自带放行 |
 | `max_request_body_bytes` | int | `1048576` | 请求体上限；必须 > 0 |

@@ -94,11 +94,17 @@ func runCheckConfig(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err.Error())
 		return 2
 	}
+	for _, w := range loaded.Warnings {
+		fmt.Fprintf(stderr, "warning: %s\n", w)
+	}
 	if *asJSON {
 		out := map[string]any{
 			"ok":        true,
 			"upstreams": len(loaded.Config.Upstreams),
 			"profiles":  len(loaded.Profiles),
+		}
+		if len(loaded.Warnings) > 0 {
+			out["warnings"] = loaded.Warnings
 		}
 		b, _ := json.Marshal(out)
 		fmt.Fprintln(stdout, string(b))

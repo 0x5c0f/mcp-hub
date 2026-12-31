@@ -242,3 +242,30 @@ func TestSessionTimeoutZeroWarning(t *testing.T) {
 		t.Fatalf("expected session_timeout warning, got %v", l.Warnings)
 	}
 }
+
+func TestAllowRemoteLoopbackWarning(t *testing.T) {
+	l, err := Parse([]byte("version: 1\nserver:\n  listen: \"127.0.0.1:8080\"\n  allow_remote: true\nauth:\n  enabled: false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, w := range l.Warnings {
+		if strings.Contains(w, "allow_remote") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected allow_remote loopback warning, got %v", l.Warnings)
+	}
+}
+
+func TestListenNonLoopbackRequiresGate(t *testing.T) {
+	cfg := "version: 1\nserver:\n  listen: \"0.0.0.0:8080\"\n  allow_remote: true\nauth:\n  enabled: false\n"
+	if _, err := Parse([]byte(cfg)); err == nil {
+		t.Fatal("expected remote gate error")
+	}
+	cfg2 := "version: 1\nserver:\n  listen: \"0.0.0.0:8080\"\n  allowed_hosts: [\"127.0.0.1\"]\n  allow_remote: true\nauth:\n  enabled: true\n  tokens:\n    - name: t\n      profile: default\n      token_hash: \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nprofiles:\n  default: {}\n"
+	if _, err := Parse([]byte(cfg2)); err != nil {
+		t.Fatalf("expected valid remote config: %v", err)
+	}
+}

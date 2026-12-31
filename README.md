@@ -144,7 +144,7 @@ mcp-hub serve --config ./mcp-hub.yaml
 关键配置要点：
 
 - 默认监听 `127.0.0.1:8080`，MCP 路径 `/mcp`。
-- 非回环监听必须同时满足：`server.allow_remote: true`、`auth.enabled: true`、至少一个未禁用 Token；否则启动失败。
+- 对外提供服务必须同时满足四件事：`server.listen` 为**非回环地址**（如 `0.0.0.0:8080`）、`server.allow_remote: true`、`auth.enabled: true` + 至少一个未禁用 Token、`server.allowed_hosts`（`0.0.0.0` 时必填）。`allow_remote` 只是安全确认开关，不会改变 `listen`；省略前两项之一导致校验失败或只监听本机（后者会有 warning）。
 - 敏感值可在上游 `env`/`headers` 中用 `${ENV:NAME}` 或 `${FILE:path}` 引用；配置中**不存**明文上游 Token（Token 本身也只存 `token_hash`）。
 - `server.allowed_hosts` 默认按监听地址派生；反向代理或对外域名需显式加入。浏览器请求带 `Origin` 时必须同源或在 `server.allowed_origins` 中（`null` 拒绝）；无 `Origin` 的非浏览器 MCP 客户端可正常通过（仍需 Token）。
 - 上游 HTTP 默认禁止访问回环/私网/链路本地/云元数据；本地/内网上游需显式 `allow_private: true`（链路本地与云元数据永不放行）。

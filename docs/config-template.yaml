@@ -21,13 +21,17 @@ version: 1
 # 1. server —— 监听、入口与 HTTP 资源限制
 # ===========================================================================
 server:
-  # 监听地址:端口。默认 127.0.0.1:8080；也可用 --listen / MCP_HUB_LISTEN 覆盖
+  # 实际监听地址:端口（决定是否对外可达）。默认 127.0.0.1:8080（仅本机）；
+  # 可用 --listen / MCP_HUB_LISTEN 覆盖。对外需改成 0.0.0.0:8080 或具体网卡 IP/主机名
   listen: "127.0.0.1:8080"
   # MCP Streamable HTTP 入口路径（不能是 /、/healthz、/readyz、/metrics，且不能以 / 结尾）
   mcp_path: "/mcp"
-  # 是否允许监听非回环地址。false 时拒绝非回环 listen；true 仍需鉴权（见 auth）
+  # 非回环监听的安全确认开关：它本身不改变监听地址，只作为校验闸门。
+  # listen 为非回环地址时必须为 true，且同时要求 auth.enabled: true + 至少一个有效 Token；
+  # listen 仍为回环地址时设为 true 不会让端口对外监听，check-config/serve 会给出 warning。
   allow_remote: false
-  # Host 头白名单（不带端口）；省略/[] 时按 listen 自动派生（回环: localhost/127.0.0.1/[::1]）
+  # Host 头白名单（不带端口）；省略/[] 时按 listen 自动派生（回环: localhost/127.0.0.1/[::1]）。
+  # listen 为 0.0.0.0/:: 时若留空会校验失败，必须显式填写实际访问 Host；
   # 反向代理或对外域名时必须显式加入，如 ["hub.example.com", "127.0.0.1"]
   allowed_hosts: []
   # 浏览器 Origin 精确白名单（如 ["https://app.example.com"]）；同源请求始终允许；Origin: null 拒绝
@@ -59,7 +63,9 @@ auth:
   # 是否启用 Bearer Token 鉴权。默认 true；false 仅允许回环监听（本地免 Token）
   # 对外暴露前必须改为 true，并配置至少一个未禁用 Token
   enabled: false
-  # Token 条目列表；每项只保存 token_hash（sha256:<64位小写hex>），不保存明文
+  # Token 条目列表；每项只保存 token_hash（sha256:<64位小写hex>），不保存明文。
+  # 对外提供服务时需同时完成：server.listen 改为非回环地址、server.allow_remote: true、
+  # server.allowed_hosts 配置，以及 auth.enabled: true + 至少一个未禁用 Token。
   # 生成：./dist/mcp-hub token generate --name laptop --profile default
   tokens:
     - name: "laptop"          # Token 条目唯一 ID（用于日志审计与会话绑定，非密钥本身）
