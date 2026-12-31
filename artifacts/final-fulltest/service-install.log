@@ -1,0 +1,3 @@
+wrote /etc/systemd/system/mcp-hub-test.service
+Created symlink /etc/systemd/system/multi-user.target.wants/mcp-hub-test.service → /etc/systemd/system/mcp-hub-test.service.
+service mcp-hub-test installed and started; check: systemctl status mcp-hub-test.service

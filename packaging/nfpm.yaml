@@ -1,0 +1,38 @@
+name: mcp-hub
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: ${PKG_RELEASE}
+section: net
+priority: optional
+maintainer: 0x5c0f <mail@0x5c0f.cc>
+description: |
+  Self-hosted MCP (Model Context Protocol) aggregation gateway.
+  Aggregates multiple upstream MCP servers behind one Streamable HTTP endpoint
+  with Token/Profile authorization, tool collapse, SSRF protection, hot reload
+  and Prometheus metrics.
+vendor: mcp-hub
+homepage: https://github.com/0x5c0f/mcp-hub
+license: MIT
+
+contents:
+  - src: ./mcp-hub
+    dst: /usr/bin/mcp-hub
+    file_info:
+      mode: 0755
+  - src: ./mcp-hub.service
+    dst: /usr/lib/systemd/system/mcp-hub.service
+    file_info:
+      mode: 0644
+  - src: ./config.yaml.example
+    dst: /etc/mcp-hub/config.yaml.example
+    file_info:
+      mode: 0640
+  - src: ./README.md
+    dst: /usr/share/doc/mcp-hub/README.md
+    file_info:
+      mode: 0644
+  - src: ./LICENSE
+    dst: /usr/share/doc/mcp-hub/LICENSE
+    file_info:
+      mode: 0644

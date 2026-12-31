@@ -1,0 +1,9 @@
+/dist/
+/artifacts/*.log
+/artifacts/windows-test/
+*.test
+*.exe
+.DS_Store
+
+/release/
+/docs/archive/

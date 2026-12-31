@@ -1,0 +1,105 @@
+# Example mcp-hub configuration.
+# Generate a token hash with:
+#   mcp-hub token generate --name laptop --profile default
+version: 1
+
+server:
+  listen: "127.0.0.1:8080"
+  mcp_path: "/mcp"
+  allow_remote: false
+  # allowed_hosts: ["hub.example.com"]
+  # allowed_origins: ["https://app.example.com"]
+
+auth:
+  enabled: true
+  tokens:
+    - name: "laptop"
+      profile: "default"
+      token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      disabled: true # replace token_hash above with a real hash and set disabled: false
+
+profiles:
+  default:
+    allow_upstreams: ["*"]
+    allow_tools: ["*"]
+    deny_tools: []
+    collapse:
+      enabled: true
+      threshold: 10
+    always_load: []
+    max_concurrency: 8
+    rate_limit:
+      requests_per_minute: 0
+
+tools:
+  collapse_threshold: 10
+  search_default_limit: 5
+  search_max_limit: 50
+  validate_arguments: true
+  list_ttl: 5m
+  max_tools_per_upstream: 1000
+  max_schema_bytes: 262144
+  max_call_result_bytes: 4194304
+  max_description_bytes: 8192
+
+process:
+  idle_timeout: 10m
+  startup_timeout: 30s
+  shutdown_grace_period: 5s
+  max_processes: 50
+  max_stderr_bytes: 65536
+
+security:
+  ssrf:
+    max_redirects: 5
+    dial_timeout: 10s
+    tls_handshake_timeout: 10s
+  http:
+    max_connections_per_host: 20
+    max_idle_connections: 100
+    idle_connection_timeout: 90s
+    response_header_timeout: 30s
+  reload:
+    auth_drain_timeout: 30s
+    upstream_drain_timeout: 30s
+    cancel_inflight_on_auth_change: false
+
+observability:
+  log:
+    level: info
+    format: json
+    max_field_bytes: 512
+  metrics:
+    enabled: true
+    require_auth: true
+
+upstreams:
+  # stdio upstream example (requires npx / network for this particular package)
+  - name: filesystem
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+    env: {}
+    idle_timeout: 10m
+    keep_alive: false
+    call_timeout: 60s
+    startup_timeout: 30s
+    critical: false
+    isolation: shared
+    max_concurrency: 0
+
+  # Streamable HTTP upstream example (localhost requires explicit allow_private)
+  - name: local-http
+    transport: streamable_http
+    url: "http://127.0.0.1:3000/mcp"
+    allow_private: true
+    headers: {}
+    call_timeout: 60s
+    critical: false
+    isolation: shared
+
+  # Legacy HTTP+SSE upstream example (deprecated transport, still supported)
+  # - name: legacy-sse
+  #   transport: sse
+  #   url: "http://127.0.0.1:3001/sse"
+  #   allow_private: true

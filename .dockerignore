@@ -1,0 +1,12 @@
+.git
+dist
+artifacts
+docs
+tests
+*.log
+*.md
+!go.mod
+!go.sum
+
+release
+packaging

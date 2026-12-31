@@ -1,0 +1,35 @@
+[Unit]
+Description=mcp-hub MCP aggregation gateway
+Documentation=https://github.com/0x5c0f/mcp-hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mcp-hub serve --config /etc/mcp-hub/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=40s
+
+# Run as an unprivileged system user. Create it first:
+#   useradd --system --home-dir /var/lib/mcp-hub --shell /usr/sbin/nologin mcp-hub
+User=mcp-hub
+Group=mcp-hub
+Environment=HOME=/var/lib/mcp-hub
+WorkingDirectory=/var/lib/mcp-hub
+
+# Hardening (relax only if upstream stdio servers need more access).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectHome=read-only
+ReadWritePaths=/var/lib/mcp-hub
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

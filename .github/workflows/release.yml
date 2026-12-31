@@ -1,0 +1,134 @@
+name: release
+
+# 打包与发布仅由推送 tag 触发：
+#   vX.Y.Z-rc.N -> pre-release（GitHub Prerelease，不更新 latest）
+#   vX.Y.Z      -> 正式 release（更新 latest）
+# 其他格式的 tag 会被 prepare 阶段拒绝，不会产生任何产物。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - name: Validate tag and compute version
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid tag '$TAG'. Allowed: vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.2.0 / v0.2.0-rc.1)"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          if [[ "$TAG" =~ -rc\.[0-9]+$ ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG version=$VERSION prerelease=$PRERELEASE"
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: true
+
+      - name: Install nfpm (deb/rpm packager)
+        run: GOBIN=/usr/local/bin go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+
+      - name: Quality gates
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build static binaries (Linux/Windows, amd64/arm64)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          VERSION="$VERSION" ./scripts/build.sh
+          for f in dist/mcp-hub-linux-amd64 dist/mcp-hub-linux-arm64; do
+            file "$f" | grep -q 'statically linked' || { echo "::error::$f is not statically linked"; exit 1; }
+          done
+
+      - name: Package release artifacts (tar.gz / zip / deb / rpm / SHA256SUMS)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          PATH="/usr/local/bin:$PATH" NFPM=/usr/local/bin/nfpm \
+            ./scripts/package-release.sh "$VERSION" "$GITHUB_WORKSPACE/release"
+          (cd release && sha256sum -c SHA256SUMS)
+
+      - name: Smoke test built binary (real binary, not go run)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: VERSION="$VERSION" ./scripts/smoke.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: mcp-hub ${{ github.ref_name }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.prerelease == 'false' }}
+          fail_on_unmatched_files: true
+          files: release/*
+          body: |
+            mcp-hub ${{ github.ref_name }}
+
+            Static Go binaries (`CGO_ENABLED=0`, no glibc dependency) for Linux (Debian/Ubuntu and RHEL/Rocky/Alma/Fedora/openEuler families) and Windows.
+
+            Assets:
+            - `mcp-hub_${{ needs.prepare.outputs.version }}_linux_amd64.tar.gz` / `linux_arm64.tar.gz`
+            - `mcp-hub_${{ needs.prepare.outputs.version }}_linux_amd64.deb` / `linux_arm64.deb` (Debian/Ubuntu)
+            - `mcp-hub_${{ needs.prepare.outputs.version }}_linux_amd64.rpm` / `linux_arm64.rpm` (RHEL family)
+            - `mcp-hub_${{ needs.prepare.outputs.version }}_windows_amd64.zip` / `windows_arm64.zip`
+            - `SHA256SUMS`
+
+            Install (Linux):
+            ```
+            # Debian/Ubuntu
+            sudo dpkg -i mcp-hub_${{ needs.prepare.outputs.version }}_linux_amd64.deb
+            # RHEL/Rocky/Alma/Fedora/openEuler
+            sudo rpm -ivh mcp-hub_${{ needs.prepare.outputs.version }}_linux_amd64.rpm
+            # or tarball
+            tar -xzf mcp-hub_${{ needs.prepare.outputs.version }}_linux_amd64.tar.gz
+            sudo install -m 0755 mcp-hub /usr/local/bin/mcp-hub
+            ```
+            Create `/etc/mcp-hub/config.yaml` from `config.yaml.example`, then configure a Token (`mcp-hub token generate`) or run `mcp-hub service install --config /etc/mcp-hub/config.yaml --user mcp-hub`.
+            See README.md for details.

@@ -1,0 +1,244 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDefaultsAndValidConfig(t *testing.T) {
+	cfg := `
+version: 1
+profiles:
+  default:
+    allow_upstreams: ["*"]
+auth:
+  enabled: false
+upstreams:
+  - name: fs
+    transport: stdio
+    command: /bin/echo
+`
+	l, err := Parse([]byte(cfg))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if l.Vals.Listen != "127.0.0.1:8080" || l.Vals.MCPPath != "/mcp" {
+		t.Fatalf("defaults: %+v", l.Vals)
+	}
+	if l.Vals.CollapseThreshold != 10 || l.Vals.SearchDefaultLimit != 5 || l.Vals.MaxProcesses != 50 {
+		t.Fatalf("tool defaults wrong: %+v", l.Vals)
+	}
+	if l.Vals.ListTTL != 5*time.Minute || l.Vals.IdleTimeoutProc != 10*time.Minute || l.Vals.ShutdownGracePeriod != 5*time.Second {
+		t.Fatalf("duration defaults wrong")
+	}
+	if l.Vals.MaxRequestBodyBytes != 1048576 || l.Vals.MaxConcurrentRequests != 256 || l.Vals.MaxSchemaBytes != 262144 {
+		t.Fatalf("limit defaults wrong")
+	}
+	if l.Vals.ReadTimeout != 30*time.Second || l.Vals.SessionTimeout != 30*time.Minute || l.Vals.MaxRedirects != 5 {
+		t.Fatalf("server/security defaults wrong")
+	}
+	if len(l.Vals.AllowedHosts) == 0 || l.Vals.AllowedHosts[0] != "localhost" {
+		t.Fatalf("allowed hosts default: %v", l.Vals.AllowedHosts)
+	}
+	if l.Vals.LogLevel != "info" || l.Vals.LogFormat != "json" {
+		t.Fatalf("log defaults wrong")
+	}
+	up := l.Upstreams()[0]
+	if !up.Enabled || up.CallTimeout != 60*time.Second || up.ListTimeout != 30*time.Second {
+		t.Fatalf("upstream defaults wrong: %+v", up)
+	}
+	// non-stdio commands don't include host env; whitelist values copied when present
+	if _, ok := up.StdioEnv["PATH"]; !ok && os.Getenv("PATH") != "" {
+		t.Fatalf("PATH should be inherited by default whitelist")
+	}
+}
+
+func TestVersionRequiredAndUnknownFields(t *testing.T) {
+	if _, err := Parse([]byte("server:\n  listen: 127.0.0.1:8080\n")); err == nil || !strings.Contains(err.Error(), "version") {
+		t.Fatalf("expected version error, got %v", err)
+	}
+	cfg := "version: 1\nunknown_field: true\n"
+	if _, err := Parse([]byte(cfg)); err == nil || !strings.Contains(err.Error(), "unknown_field") {
+		t.Fatalf("expected unknown field error, got %v", err)
+	}
+	if _, err := Parse([]byte("version: 2\n")); err == nil || !strings.Contains(err.Error(), "unsupported version") {
+		t.Fatalf("expected unsupported version, got %v", err)
+	}
+}
+
+func TestRemoteListenGate(t *testing.T) {
+	base := `
+version: 1
+server:
+  listen: "0.0.0.0:8080"
+`
+	if _, err := Parse([]byte(base + "auth:\n  enabled: true\n  tokens: []\n")); err == nil {
+		t.Fatal("expected remote gate errors")
+	}
+	// allow_remote + auth + token required
+	good := base + `
+  allow_remote: true
+  allowed_hosts: ["hub.example"]
+auth:
+  enabled: true
+  tokens:
+    - name: t1
+      profile: default
+      token_hash: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+profiles:
+  default: {}
+`
+	if _, err := Parse([]byte(good)); err != nil {
+		t.Fatalf("expected valid remote config: %v", err)
+	}
+	// auth disabled loopback is ok
+	loop := "version: 1\nauth:\n  enabled: false\n"
+	if _, err := Parse([]byte(loop)); err != nil {
+		t.Fatalf("loopback auth disabled should pass: %v", err)
+	}
+	// non-loopback auth disabled fails
+	bad := "version: 1\nserver:\n  listen: \"192.168.1.5:8080\"\n  allow_remote: true\nauth:\n  enabled: false\n"
+	if _, err := Parse([]byte(bad)); err == nil {
+		t.Fatal("expected failure for non-loopback auth disabled")
+	}
+}
+
+func TestReferenceResolution(t *testing.T) {
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "secret")
+	if err := os.WriteFile(secretFile, []byte("file-secret\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCP_TEST_TOKEN", "env-secret")
+	cfg := `
+version: 1
+auth:
+  enabled: false
+upstreams:
+  - name: up
+    transport: streamable_http
+    url: "https://example.com/mcp"
+    headers:
+      Authorization: "Bearer ${ENV:MCP_TEST_TOKEN}"
+      X-File: "${FILE:` + secretFile + `}"
+`
+	l, err := Parse([]byte(cfg))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	h := l.Upstreams()[0].Headers
+	if h["Authorization"] != "Bearer env-secret" {
+		t.Fatalf("env ref: %q", h["Authorization"])
+	}
+	if h["X-File"] != "file-secret" {
+		t.Fatalf("file ref: %q", h["X-File"])
+	}
+	// missing env
+	bad := strings.ReplaceAll(cfg, "MCP_TEST_TOKEN", "MCP_TEST_MISSING_TOKEN")
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "unresolved reference") {
+		t.Fatalf("expected unresolved reference, got %v", err)
+	}
+	// malformed reference
+	bad2 := strings.ReplaceAll(cfg, "${ENV:MCP_TEST_TOKEN}", "${BOGUS:x}")
+	if _, err := Parse([]byte(bad2)); err == nil {
+		t.Fatalf("expected malformed reference error")
+	}
+}
+
+func TestValidationRules(t *testing.T) {
+	cases := map[string]string{
+		"invalid upstream name":  "version: 1\nupstreams:\n  - name: bad__name\n    transport: stdio\n    command: /bin/true\n",
+		"duplicate upstream":     "version: 1\nupstreams:\n  - name: a\n    transport: stdio\n    command: /bin/true\n  - name: a\n    transport: stdio\n    command: /bin/true\n",
+		"stdio with url":         "version: 1\nupstreams:\n  - name: a\n    transport: stdio\n    command: /bin/true\n    url: http://x/mcp\n",
+		"http without url":       "version: 1\nupstreams:\n  - name: a\n    transport: streamable_http\n",
+		"http bad scheme":        "version: 1\nupstreams:\n  - name: a\n    transport: streamable_http\n    url: ftp://example.com/mcp\n",
+		"http userinfo":          "version: 1\nupstreams:\n  - name: a\n    transport: streamable_http\n    url: http://user:pw@example.com/mcp\n",
+		"unknown profile":        "version: 1\nauth:\n  enabled: true\n  tokens:\n    - name: t\n      profile: nope\n      token_hash: \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+		"bad token hash":         "version: 1\nauth:\n  enabled: false\n  tokens:\n    - name: t\n      profile: default\n      token_hash: \"plaintext\"\n",
+		"unknown allow_upstream": "version: 1\nauth:\n  enabled: false\nprofiles:\n  default:\n    allow_upstreams: [\"missing\"]\n",
+		"invalid duration":       "version: 1\nserver:\n  read_timeout: nonsense\n",
+		"negative threshold":     "version: 1\ntools:\n  collapse_threshold: -1\n",
+		"bad mcp path":           "version: 1\nserver:\n  mcp_path: metrics\n",
+	}
+	for name, cfg := range cases {
+		if _, err := Parse([]byte(cfg)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestProfileDefaultsAndEmptyListSemantics(t *testing.T) {
+	cfg := `
+version: 1
+auth:
+  enabled: false
+profiles:
+  default:
+    allow_upstreams: []
+    allow_tools: []
+  other:
+    allow_tools: ["x__*"]
+upstreams:
+  - name: a
+    transport: stdio
+    command: /bin/true
+`
+	l, err := Parse([]byte(cfg))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	d := l.Profiles["default"]
+	if d.AllowUpstreams == nil || len(d.AllowUpstreams) != 0 {
+		t.Fatalf("explicit empty allow_upstreams should stay empty: %#v", d.AllowUpstreams)
+	}
+	if len(d.AllowTools) != 0 {
+		t.Fatalf("explicit empty allow_tools should stay empty: %#v", d.AllowTools)
+	}
+	if d.CollapseThreshold != 10 || !d.CollapseEnabled || d.MaxConcurrency != 8 {
+		t.Fatalf("profile defaults wrong: %+v", d)
+	}
+	o := l.Profiles["other"]
+	if len(o.AllowUpstreams) != 1 || o.AllowUpstreams[0] != "*" {
+		t.Fatalf("omitted allow_upstreams should default to *: %v", o.AllowUpstreams)
+	}
+}
+
+func TestWhitelistDoesNotInheritArbitraryEnv(t *testing.T) {
+	t.Setenv("SECRET_HOST_VAR", "topsecret")
+	cfg := `
+version: 1
+auth:
+  enabled: false
+upstreams:
+  - name: a
+    transport: stdio
+    command: /bin/true
+`
+	l, err := Parse([]byte(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := l.Upstreams()[0].StdioEnv
+	if _, ok := env["SECRET_HOST_VAR"]; ok {
+		t.Fatalf("secret env must not be inherited")
+	}
+}
+
+func TestSessionTimeoutZeroWarning(t *testing.T) {
+	l, err := Parse([]byte("version: 1\nserver:\n  session_timeout: 0s\nauth:\n  enabled: false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, w := range l.Warnings {
+		if strings.Contains(w, "session_timeout") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected session_timeout warning, got %v", l.Warnings)
+	}
+}

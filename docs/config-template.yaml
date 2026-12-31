@@ -1,0 +1,267 @@
+# mcp-hub 全额配置模板（所有可配置项一览）
+# ---------------------------------------------------------------------------
+# 用法：
+#   1) 复制为 ./mcp-hub.yaml（或任意路径，用 --config / MCP_HUB_CONFIG 指定）
+#   2) 按注释修改；不确定的项保持默认即可
+#   3) ./dist/mcp-hub check-config --config ./mcp-hub.yaml
+#   4) ./dist/mcp-hub serve --config ./mcp-hub.yaml
+#
+# 规则：
+#   - 严格模式解析：未知字段/重复键/拼写错误都会报错；version 必须为 1
+#   - 时长使用 Go duration（如 500ms、30s、10m、1h30m）
+#   - 字节数使用整数（如 1048576 = 1 MiB）
+#   - 省略的字段使用默认值；显式 [] 与省略不同（尤其 allow_upstreams/allow_tools）
+#   - 本模板可校验通过（auth.enabled: false 仅限回环；对外服务前务必启用鉴权）
+#   - 逐项说明见 docs/configuration-reference.md
+# ---------------------------------------------------------------------------
+
+version: 1
+
+# ===========================================================================
+# 1. server —— 监听、入口与 HTTP 资源限制
+# ===========================================================================
+server:
+  # 监听地址:端口。默认 127.0.0.1:8080；也可用 --listen / MCP_HUB_LISTEN 覆盖
+  listen: "127.0.0.1:8080"
+  # MCP Streamable HTTP 入口路径（不能是 /、/healthz、/readyz、/metrics，且不能以 / 结尾）
+  mcp_path: "/mcp"
+  # 是否允许监听非回环地址。false 时拒绝非回环 listen；true 仍需鉴权（见 auth）
+  allow_remote: false
+  # Host 头白名单（不带端口）；省略/[] 时按 listen 自动派生（回环: localhost/127.0.0.1/[::1]）
+  # 反向代理或对外域名时必须显式加入，如 ["hub.example.com", "127.0.0.1"]
+  allowed_hosts: []
+  # 浏览器 Origin 精确白名单（如 ["https://app.example.com"]）；同源请求始终允许；Origin: null 拒绝
+  allowed_origins: []
+  # 单次 HTTP 请求体上限（字节）；热重载即时生效；超限返回 HTTP 413
+  max_request_body_bytes: 1048576
+  # HTTP 请求头上限（字节）；超限由 net/http 断开/431
+  max_header_bytes: 65536
+  # 全局并发上限（非流式 POST）；超限返回 HTTP 429 + Retry-After + JSON-RPC 1003
+  # 另：旧版 GET/DELETE 与 2026-07-28 subscriptions/listen 使用独立 256 长流上限
+  max_concurrent_requests: 256
+  # 读取请求头超时
+  read_header_timeout: 10s
+  # 读取请求超时
+  read_timeout: 30s
+  # 写响应超时；0 表示不限制（SSE 长流必须为 0）
+  write_timeout: 0s
+  # HTTP keep-alive 空闲超时
+  idle_timeout: 120s
+  # 收到 SIGTERM/SIGINT 后优雅关闭总时限
+  shutdown_timeout: 30s
+  # 旧版有状态 Streamable HTTP 会话（Mcp-Session-Id）空闲超时；0 表示永不回收（启动会警告）
+  session_timeout: 30m
+
+# ===========================================================================
+# 2. auth —— Bearer Token 认证（Token 绑定 Profile）
+# ===========================================================================
+auth:
+  # 是否启用 Bearer Token 鉴权。默认 true；false 仅允许回环监听（本地免 Token）
+  # 对外暴露前必须改为 true，并配置至少一个未禁用 Token
+  enabled: false
+  # Token 条目列表；每项只保存 token_hash（sha256:<64位小写hex>），不保存明文
+  # 生成：./dist/mcp-hub token generate --name laptop --profile default
+  tokens:
+    - name: "laptop"          # Token 条目唯一 ID（用于日志审计与会话绑定，非密钥本身）
+      profile: "default"      # 绑定的 Profile 名称（必须存在于 profiles）
+      token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      disabled: true          # true=立即禁用（等价删除但保留条目）；示例占位符保持 disabled
+      # 实际启用示例：
+      #   name: "laptop"
+      #   profile: "default"
+      #   token_hash: "sha256:<从 token generate 输出的真实哈希>"
+      #   disabled: false
+
+# ===========================================================================
+# 3. profiles —— 权限/可见性/折叠/限流（map: 名称 → Profile）
+# ===========================================================================
+profiles:
+  default:
+    # 允许访问的上游名列表，"*" 表示全部；省略默认 ["*"]；显式 [] 表示不允许任何上游
+    allow_upstreams: ["context7"]
+    # 允许的工具暴露名 glob（仅 * 通配，如 "context7__*"）；省略/[]? 省略默认 ["*"]；
+    # 注意：显式写 [] 表示不允许任何工具（最小权限），不是默认全放行
+    allow_tools: ["*"]
+    # 禁止的工具暴露名 glob（优先级最高，命中即拒绝）
+    deny_tools: []
+    # 工具折叠：可见且非 always_load 的工具数 > threshold 时，tools/list 只暴露
+    # find_tools + call_tool + 始终暴露工具；enabled=false 则始终直接暴露全部可见工具
+    collapse:
+      enabled: true
+      # 省略时继承 tools.collapse_threshold；显式写 0 表示阈值=0（≥1 个即折叠）
+      threshold: 50
+    # 始终直接暴露、不参与折叠计数、忽略折叠的暴露名 glob，如 ["context7__resolve-library-id"]
+    always_load: []
+    # 本 Profile 并发 tools/call（含 call_tool）上限；0 表示仅受全局限制；满时立即 1003
+    max_concurrency: 8
+    # 本 Profile 工具调用速率限制；0 表示关闭；超限返回 1003（retry_after_seconds）
+    rate_limit:
+      requests_per_minute: 0
+
+# ===========================================================================
+# 4. tools —— 工具发现/搜索/校验/大小限制
+# ===========================================================================
+tools:
+  # 默认折叠阈值（Profile 未显式设置 collapse.threshold 时使用）
+  collapse_threshold: 10
+  # find_tools 默认返回完整定义的条数（Top-K）
+  search_default_limit: 5
+  # find_tools 单次 limit 允许的最大值（超出返回 -32602）
+  search_max_limit: 50
+  # 是否识别上游私有 _meta["anthropic/alwaysLoad"] / ["antigravity/alwaysLoad"] 作为 always_load
+  always_load_vendor_meta: false
+  # 是否用 JSON Schema 2020-12 校验工具参数（draft-07/外部 $ref/无法解析的 schema 会跳过校验）
+  validate_arguments: true
+  # 上游工具列表缓存 TTL（同时作为下游 tools/list 的 ttlMs 提示）
+  list_ttl: 5m
+  # 默认等待单个上游 tools/list 的超时（可被 upstreams[].list_timeout 覆盖）
+  list_timeout: 30s
+  # 单上游工具数量上限（可被 upstreams[].max_tools 覆盖）；超出部分丢弃并告警
+  max_tools_per_upstream: 1000
+  # 单个工具 inputSchema/outputSchema 字节上限；超限的工具被丢弃
+  max_schema_bytes: 262144
+  # 单次工具结果序列化后字节上限；超限返回 1005（call_tool 返回 isError 固定文本）
+  max_call_result_bytes: 4194304
+  # find_tools 查询字符串最大字节数（超出截断）
+  max_find_query_bytes: 2048
+  # find_tools 最多取用的关键词数量（防止超长查询放大 CPU）
+  max_find_keys: 64
+  # 工具描述/title 的最大字节数（UTF-8 安全截断）；过大的 annotations 丢弃
+  max_description_bytes: 8192
+
+# ===========================================================================
+# 5. process —— 本地 stdio 子进程管理（Linux/Windows 通用）
+# ===========================================================================
+process:
+  # stdio 上游空闲回收时间（默认 10m）；0 不回收；上游 keep_alive: true 永不回收
+  idle_timeout: 10m
+  # 默认上游启动+初始化超时（可被 upstreams[].startup_timeout 覆盖）
+  startup_timeout: 30s
+  # 关闭 stdin 后等待自然退出的宽限期；之后 SIGTERM/SIGKILL（POSIX）或 Job 终止（Windows）
+  shutdown_grace_period: 5s
+  # 全局 stdio 进程数量上限（含 isolation=per_profile 的副本）；满时驱逐最久空闲实例，无空闲返回 1006
+  max_processes: 50
+  # 上游未设置 cwd 时的默认工作目录；空 = $HOME（Windows 为 USERPROFILE）
+  default_cwd: ""
+  # 允许从宿主机继承的环境变量白名单；省略=平台默认：
+  #   Linux:   PATH, HOME, LANG, LC_ALL, TZ, TMPDIR, TERM, USER, LOGNAME
+  #   Windows: PATH, HOME, USERPROFILE, SystemRoot, SystemDrive, ComSpec, PATHEXT,
+  #            APPDATA, LOCALAPPDATA, ProgramFiles, ProgramW6432, ProgramData,
+  #            TEMP, TMP, LANG, TZ, USERNAME, NUMBER_OF_PROCESSORS, OS,
+  #            PROCESSOR_ARCHITECTURE
+  # 显式写 [] 表示不继承任何宿主机环境变量；显式列表会替换默认列表
+  # env_whitelist:
+  #   - PATH
+  #   - HOME
+  # 每个上游 stderr 环形缓冲字节上限（只用于诊断，不转发客户端）
+  max_stderr_bytes: 65536
+
+# ===========================================================================
+# 6. security —— SSRF、HTTP 连接池、热重载策略
+# ===========================================================================
+security:
+  ssrf:
+    # HTTP 上游允许的最大重定向跳数（0=禁止重定向）；每一跳重新做 URL/解析/IP 校验
+    max_redirects: 5
+    # 拨号（含 DNS 解析）超时
+    dial_timeout: 10s
+    # TLS 握手超时
+    tls_handshake_timeout: 10s
+  http:
+    # 每个上游主机最大连接数
+    max_connections_per_host: 20
+    # 连接池最大空闲连接数
+    max_idle_connections: 100
+    # 空闲连接超时
+    idle_connection_timeout: 90s
+    # 非流式响应头超时（SSE 流式响应不受此项限制）
+    response_header_timeout: 30s
+  reload:
+    # Token/Profile 变更触发旧版会话失效时，在途请求宽限与旧连接关闭等待时间
+    auth_drain_timeout: 30s
+    # 被删除/实例键变更的上游在途请求排空等待上限；超时后取消在途并终止进程/连接
+    upstream_drain_timeout: 30s
+    # true：auth 变更时立即取消在途调用并关闭连接；false：在 auth_drain_timeout 内允许完成
+    cancel_inflight_on_auth_change: false
+
+# ===========================================================================
+# 7. observability —— 日志与 Prometheus 指标
+# ===========================================================================
+observability:
+  log:
+    # debug | info | warn | error；SIGHUP 热重载可动态调整主日志级别
+    level: info
+    # json | text
+    format: json
+    # 单个日志字符串字段最大字节数（超出截断）
+    max_field_bytes: 512
+  metrics:
+    # 是否启用 /metrics（true 时暴露 Prometheus 文本；false 返回 404）
+    enabled: true
+    # true：/metrics 需要有效 Bearer Token；false：无认证开放但仅允许回环 RemoteAddr
+    require_auth: true
+
+# ===========================================================================
+# 8. upstreams —— 上游 MCP Server 列表（三种 transport）
+# ===========================================================================
+upstreams:
+  # -------------------------------------------------------------------------
+  # 8.1 Streamable HTTP 上游（远程/本地 HTTP MCP 服务）
+  # -------------------------------------------------------------------------
+  - name: "context7"                 # 唯一上游名（^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$，不含 __）
+    transport: "streamable_http"     # stdio | streamable_http | sse（Legacy HTTP+SSE）
+    enabled: true                    # false 时禁用（不连接/不列工具，可热重载启用）
+    critical: false                  # 仅影响 /readyz：true 且非 Ready/Degraded 时整体 503
+    isolation: "shared"              # shared（多 Profile 复用实例/进程）| per_profile（每 Profile 独立实例/进程）
+    url: "https://mcp.context7.com/mcp"  # SSE/HTTP 上游地址：必须 http/https，禁止 userinfo
+    headers: {}                      # 上游请求头；值支持 ${ENV:NAME} / ${FILE:path}；Host 头被忽略
+    # headers:
+    #   Authorization: "Bearer ${ENV:REMOTE_MCP_TOKEN}"
+    #   CONTEXT7_API_KEY: "${ENV:CONTEXT7_API_KEY}"
+    allow_private: true              # 显式允许解析到回环/私网/CGNAT/198.18.0.0/15（fake-IP）；
+                                     # 链路本地/云元数据/TEST-NET/NAT64 等始终禁止
+    call_timeout: 60s                # 该上游单次 tools/call 超时（下游超时返回 1010）
+    startup_timeout: 60s             # 该上游启动/初始化超时
+    list_timeout: 45s                # 该上游 tools/list 等待超时
+    max_concurrency: 0               # 该实例并发上限；0 不限；1 表示串行化（含 tools/list）
+    max_tools: 1000                  # 该上游工具数量上限；超出丢弃并告警
+
+  # -------------------------------------------------------------------------
+  # 8.2 本地 stdio 上游（Linux/macOS 进程组 / Windows Job Object）
+  #     取消注释即可启用；以下展示全部 stdio 专属字段：
+  # -------------------------------------------------------------------------
+  # - name: "filesystem"
+  #   transport: "stdio"
+  #   enabled: true
+  #   critical: false
+  #   isolation: "shared"
+  #   command: "npx"                 # 可执行命令（会按 PATH/PATHEXT 解析；Windows 如 C:\tools\nodejs\npx.cmd）
+  #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+  #   cwd: ""                        # 工作目录；空 = process.default_cwd / $HOME
+  #   env:                           # 显式环境变量（覆盖白名单同名项）；支持 ${ENV:NAME} / ${FILE:path}
+  #     npm_config_cache: "${ENV:NPM_CONFIG_CACHE}"
+  #   env_allow: []                  # 额外从宿主机继承的环境变量名（逐项列出，不支持通配）
+  #   idle_timeout: 10m              # 该进程空闲回收时间（覆盖 process.idle_timeout）；0 不回收
+  #   keep_alive: false              # true 时永不空闲回收（直到停止/删除）
+  #   call_timeout: 60s
+  #   startup_timeout: 90s
+  #   list_timeout: 45s
+  #   max_concurrency: 0
+  #   max_tools: 1000
+
+  # -------------------------------------------------------------------------
+  # 8.3 Legacy HTTP+SSE 上游（旧版 2024-11-05 传输；endpoint 事件必须与 url 同源）
+  # -------------------------------------------------------------------------
+  # - name: "legacy-sse"
+  #   transport: "sse"
+  #   enabled: true
+  #   critical: false
+  #   isolation: "shared"
+  #   url: "http://127.0.0.1:3001/sse"
+  #   headers: {}
+  #   allow_private: true
+  #   call_timeout: 60s
+  #   startup_timeout: 30s
+  #   list_timeout: 30s
+  #   max_concurrency: 0
+  #   max_tools: 1000

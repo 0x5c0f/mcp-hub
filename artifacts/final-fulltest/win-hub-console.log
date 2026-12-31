@@ -1,0 +1,10 @@
+{"time":"2026-12-31T13:32:08.6262503+08:00","level":"INFO","msg":"mcp-hub started","version":"0.2.0","listen":"127.0.0.1:18082","mcp_path":"/mcp","auth_enabled":true}
+{"time":"2026-12-31T13:32:32.6109127+08:00","level":"INFO","msg":"mcp request","request_id":"af2baf42769de1b8","profile":"default","method":"tools/list","duration_ms":18315,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:40.3731415+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"initialize","duration_ms":0,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:40.4225146+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"notifications/initialized","duration_ms":0,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:40.4276807+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"tools/list","duration_ms":0,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:41.4932373+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"tools/call","duration_ms":5,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:41.4932373+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"tools/call","duration_ms":5,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:43.1408222+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"tools/call","duration_ms":1651,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:44.0858468+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"tools/call","duration_ms":6,"result":"ok","error_code":""}
+{"time":"2026-12-31T13:32:45.5137481+08:00","level":"INFO","msg":"mcp request","request_id":"eef8946d4ac45eab","profile":"default","method":"tools/call","duration_ms":1434,"result":"ok","error_code":""}

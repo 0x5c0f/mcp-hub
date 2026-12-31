@@ -1,0 +1,65 @@
+# mcp-hub 默认配置：仅启动 Context7 上游
+#
+# 快速开始：
+#   ./dist/mcp-hub check-config
+#   ./dist/mcp-hub serve
+#
+# 默认只监听 127.0.0.1:8080，且本地回环下关闭了 Bearer 鉴权，便于直接接入本机
+# MCP 客户端（MCP 端点：http://127.0.0.1:8080/mcp）。
+# 如需对外暴露或启用远程访问，请：
+#   1) ./dist/mcp-hub token generate --name laptop --profile default
+#   2) 将 auth.enabled 改为 true 并填入上面的 token_hash
+#   3) 配置 server.allow_remote: true、server.allowed_hosts 与 allowed_origins
+version: 1
+
+server:
+  listen: "127.0.0.1:8080"
+  mcp_path: "/mcp"
+
+auth:
+  enabled: false # 仅允许回环监听；启用远程访问前必须改为 true 并配置 token
+
+profiles:
+  default:
+    allow_upstreams: ["context7"]
+    allow_tools: ["*"]
+    collapse:
+      enabled: true
+      threshold: 10
+    max_concurrency: 8
+
+tools:
+  collapse_threshold: 10
+  validate_arguments: true
+  list_ttl: 5m
+
+process:
+  idle_timeout: 10m
+  shutdown_grace_period: 5s
+
+upstreams:
+  - name: context7
+    transport: streamable_http
+    url: "https://mcp.context7.com/mcp"
+    headers:
+      # 可选：配置 API Key（提高速率限制）。需要先 export CONTEXT7_API_KEY=...
+      # CONTEXT7_API_KEY: "${ENV:CONTEXT7_API_KEY}"
+    # 说明：若本机 DNS 使用 fake-IP/TUN 代理（公网域名会解析到 198.18.0.0/15），
+    # 需要 allow_private: true 才能访问 Context7；直连公网环境可改为 false。
+    allow_private: true
+    call_timeout: 60s
+    startup_timeout: 30s
+    list_timeout: 30s
+    critical: false
+    isolation: shared
+
+  # 本地 stdio MCP（通过命令启动，例如 npx / uvx / node / python；Linux/macOS/Windows 均支持）
+  # 取消注释即可启用（Linux 需要本机已安装 npx；Windows 下会自动解析 npx.cmd 并通过 Job Object 管理进程树）：
+  # - name: filesystem
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+  #   env: {}
+  #   idle_timeout: 10m
+  #   call_timeout: 60s
+  #   startup_timeout: 30s
