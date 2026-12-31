@@ -50,6 +50,12 @@ func TestSDKLoggerFiltersUndeliveredListChanged(t *testing.T) {
 	if !strings.Contains(buf.String(), "real upstream warning") {
 		t.Fatalf("real warning missing: %s", buf.String())
 	}
+	// Multi-error / non-matching warnings must not be filtered.
+	buf.Reset()
+	l.Warn("calling notifications/tools/list_changed: rejected by transport: undelivered message: stream not connected or already closed\njoined real error")
+	if !strings.Contains(buf.String(), "joined real error") {
+		t.Fatalf("joined warning should not be filtered: %s", buf.String())
+	}
 }
 
 func TestContextLogger(t *testing.T) {

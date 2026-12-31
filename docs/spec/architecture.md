@@ -241,7 +241,7 @@ Stopping ──(在途排空+进程/连接终止完成)──▶ Stopped
 
 - **自实现 `mcp.Transport`**，不使用 `mcp.CommandTransport`（其 `Close` 只关闭 stdin + 向直接子进程 `SIGTERM`/`Kill`，无进程组/孙进程清理；且 `StdoutPipe` 在 `Wait` 时关闭读端有丢最后响应风险——magpie `library/mcp_check.go:929-934` 记录过同类问题 #5652）。
 - `StartTree`：`exec.CommandContext` 不用（避免默认杀进程组语义不可控）；使用 `exec.Cmd` + `SysProcAttr{Setpgid:true}`（Linux/POSIX，文件 `_unix.go`）；`cmd.Env` 只含白名单+显式 env+env_allow（不允许 `os.Environ()` 透传）；`cmd.Dir=cwd`；stdout/stderr 使用 `os.Pipe()` 自建（stdout 管道读端由我们管理）。
-- 读循环：`bufio.Reader` 按行读取（上限 `max_frame_bytes` 默认 16 MiB）；`jsonrpc.DecodeMessage`（SDK 导出）解码；解码失败/非 JSON/空行之外的多余内容 → 记录协议错误、停止该上游（关闭进程并置 `Failed`），**不跳过**继续读。`stderr` 独立 goroutine 写入有界环形缓冲（`process.max_stderr_bytes`），按速率采样记 `DEBUG/WARN`（单行截断 512 字节，脱敏）。
+- 读循环：`bufio.Reader` 按行读取（上限 `max_frame_bytes` 默认 16 MiB）；`jsonrpc.DecodeMessage`（SDK 导出）解码；解码失败/非 JSON/空行之外的多余内容 → 记录协议错误、停止该上游（关闭进程并置 `Failed`），**不跳过**继续读。`stderr` 独立 goroutine 写入有界环形缓冲（`process.max_stderr_bytes`），仅用于内部诊断，不写入日志也不转发客户端（避免上游 stderr 泄漏敏感内容）。
 - 写：编码 `jsonrpc.EncodeMessage` + `\n`，写入互斥保护；写失败 → 关闭连接，触发状态机。
 - 终止序列（`Tree.Stop(grace)`）：关闭 stdin → 等待 `grace`（`shutdown_grace_period` 默认 5s）内 `cmd.Wait` 返回 → 否则 `syscall.Kill(-pgid, SIGTERM)` → 再等 `grace`（总上限 2×grace）→ 仍存活 `syscall.Kill(-pgid, SIGKILL)` → `cmd.Wait()`（带超时兜底，避免永久阻塞）→ 回收 PID。`Wait` 返回后如组内仍有残留（通过 kill(-pgid, 0) 检查）再发 SIGKILL 清理孙进程。幂等，可并发调用。
 - `Connection.Close` 可并发且必须能打断 `Read`（关闭管道读端/写端；`Read` 返回错误）。`SessionID()` 返回空字符串（stdio 无会话 ID，SDK 用途仅提示）。

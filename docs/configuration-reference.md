@@ -252,7 +252,7 @@ SSRF 地址策略（不可被配置关闭的始终封禁项与 `allow_private` �
 | `metrics.enabled` | bool | `true` | bool | 是否暴露 `/metrics`（false → 404） |
 | `metrics.require_auth` | bool | `true` | bool | `/metrics` 是否要求有效 Bearer Token；`false` 时无认证开放但仅允许回环 RemoteAddr（非回环 403）。`auth.enabled=false` 时同样仅回环可访问 |
 
-日志安全约定：不记录 Token/哈希、Authorization、环境变量值、工具参数/结果内容、上游原始 stderr；SDK 日志过滤 `session_id` 及已关闭短流上的无害 `notifications/*` 投递警告；上游 URL 的 query/userinfo 在错误日志中剔除，错误文本截断。DEBUG 字段清单（`tool`、`raw_tool`、`http_status`、`response_bytes`、`tools_count`、`reason`、`result_bytes` 等有界元数据）与禁止项见 [`docs/spec/security.md`](spec/security.md) 第 6 节。
+日志安全约定：不记录 Token/哈希、Authorization、环境变量值、工具参数/结果内容、上游原始 stderr；SDK 日志过滤 `session_id` 及已关闭短流上的无害 `notifications/*` 投递警告；上游 URL 的 query/userinfo 在错误日志中剔除，错误文本截断。DEBUG 字段清单（`tool`、`raw_tool`、`http_status`、`response_bytes`、`tools_count`、`reason`、`result_bytes` 等有界元数据）与禁止项见 [`docs/spec/security.md`](spec/security.md) 第 6 节；上游状态/进程生命周期事件通常为实例级、无 `request_id`，HTTP/MCP/工具调用事件通过 `request_id` 关联。
 
 ---
 

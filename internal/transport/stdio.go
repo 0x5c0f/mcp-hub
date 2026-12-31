@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/0x5c0f/mcp-hub/internal/observability"
 	"github.com/0x5c0f/mcp-hub/internal/process"
 )
 
@@ -90,7 +91,7 @@ func (t *StdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 		err := exitErr(tree.WaitErr())
 		// Ensure Read unblocks after process exit.
 		if t.Logger != nil {
-			t.Logger.Debug("stdio process exited", "upstream", t.Upstream, "pid", tree.PID(), "error", err.Error())
+			t.Logger.Debug("stdio process exited", "upstream", t.Upstream, "pid", tree.PID(), "error", observability.SanitizeError(err.Error()))
 		}
 		c.finish(fmt.Errorf("upstream process exited: %w", err))
 	}()
@@ -162,7 +163,7 @@ func (c *stdioConn) readLoop() {
 			}
 			c.setErr(fmt.Errorf("%w: %v", ErrProtocol, err))
 			if c.tr.Logger != nil {
-				c.tr.Logger.Warn("upstream stdio protocol error", "upstream", c.tr.Upstream, "error", err.Error())
+				c.tr.Logger.Warn("upstream stdio protocol error", "upstream", c.tr.Upstream, "error", observability.SanitizeError(err.Error()))
 			}
 			go c.tree.Stop()
 			return

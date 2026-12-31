@@ -307,23 +307,29 @@ func (s *Server) rootHandler() http.Handler {
 				if s.logger != nil {
 					s.logger.Error("panic in http handler", "request_id", reqID, "error", fmt.Sprint(rec))
 				}
-				if !tw.wrote {
+				if !tw.wrote.Load() {
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 				}
 			}
 			if s.logger != nil {
-				status := tw.status
+				status := int(tw.status.Load())
 				if status == 0 {
 					status = http.StatusOK
 				}
-				s.logger.Debug("http request",
-					"request_id", reqID,
-					"http_method", r.Method,
-					"http_path", r.URL.Path,
-					"http_status", status,
-					"response_bytes", tw.bytes,
-					"duration_ms", time.Since(start).Milliseconds(),
-				)
+				// Skip successful GET probes for health/metrics to keep DEBUG
+				// focused on MCP traffic; errors are still logged.
+				quiet := r.Method == http.MethodGet && status == http.StatusOK &&
+					(r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/metrics")
+				if !quiet {
+					s.logger.Debug("http request",
+						"request_id", reqID,
+						"http_method", r.Method,
+						"http_path", r.URL.Path,
+						"http_status", status,
+						"response_bytes", tw.bytes.Load(),
+						"duration_ms", time.Since(start).Milliseconds(),
+					)
+				}
 			}
 		}()
 		r = r.WithContext(ctx)
@@ -351,26 +357,24 @@ func (s *Server) rootHandler() http.Handler {
 
 type trackingWriter struct {
 	http.ResponseWriter
-	wrote  bool
-	status int
-	bytes  int64
+	wrote  atomic.Bool
+	status atomic.Int32
+	bytes  atomic.Int64
 }
 
 func (t *trackingWriter) WriteHeader(code int) {
-	if !t.wrote {
-		t.wrote = true
-		t.status = code
+	if t.wrote.CompareAndSwap(false, true) {
+		t.status.Store(int32(code))
 	}
 	t.ResponseWriter.WriteHeader(code)
 }
 
 func (t *trackingWriter) Write(b []byte) (int, error) {
-	if !t.wrote {
-		t.wrote = true
-		t.status = http.StatusOK
+	if t.wrote.CompareAndSwap(false, true) {
+		t.status.Store(http.StatusOK)
 	}
 	n, err := t.ResponseWriter.Write(b)
-	t.bytes += int64(n)
+	t.bytes.Add(int64(n))
 	return n, err
 }
 

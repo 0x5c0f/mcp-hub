@@ -108,7 +108,7 @@ func (sdkLeveler) Level() slog.Level {
 type sdkFilterHandler struct{ slog.Handler }
 
 func (h sdkFilterHandler) Handle(ctx context.Context, r slog.Record) error {
-	if isBenignSDKRecord(r.Message) {
+	if isBenignSDKRecord(r) {
 		return nil
 	}
 	return h.Handler.Handle(ctx, r)
@@ -126,9 +126,12 @@ func (h sdkFilterHandler) WithGroup(name string) slog.Handler {
 // notifications emitted for short-lived stateless request streams that have
 // already closed (no subscriber is connected). Real delivery failures still
 // surface normally.
-func isBenignSDKRecord(msg string) bool {
-	return strings.Contains(msg, "notifications/") &&
-		strings.Contains(msg, "undelivered message: stream not connected or already closed")
+func isBenignSDKRecord(r slog.Record) bool {
+	if r.Level != slog.LevelWarn || strings.Contains(r.Message, "\n") {
+		return false
+	}
+	return strings.HasPrefix(r.Message, "calling notifications/") &&
+		strings.HasSuffix(r.Message, "undelivered message: stream not connected or already closed")
 }
 
 // NewSDKLogger builds a logger for the go-sdk internals that drops

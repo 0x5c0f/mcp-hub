@@ -49,8 +49,10 @@ type Instance struct {
 	lastUsed  time.Time
 	idleTimer *time.Timer
 	stopping  bool
-	stoppedCh chan struct{}
-	stopOnce  sync.Once
+
+	allowPrivateWarnOnce sync.Once
+	stoppedCh            chan struct{}
+	stopOnce             sync.Once
 
 	initAttempts  int
 	cooldownUntil time.Time
@@ -266,23 +268,25 @@ func (i *Instance) initialize(ctx context.Context, ready chan struct{}) {
 			Upstream:       i.label(),
 		}
 	case "streamable_http", "sse":
-		if i.spec.AllowPrivate && i.mgr.logger != nil {
-			if u, perr := url.Parse(i.spec.URL); perr == nil {
-				port := u.Port()
-				if port == "" {
-					if u.Scheme == "https" {
-						port = "443"
-					} else {
-						port = "80"
+		if i.spec.AllowPrivate && i.mgr != nil && i.mgr.logger != nil {
+			i.allowPrivateWarnOnce.Do(func() {
+				if u, perr := url.Parse(i.spec.URL); perr == nil {
+					port := u.Port()
+					if port == "" {
+						if u.Scheme == "https" {
+							port = "443"
+						} else {
+							port = "80"
+						}
 					}
+					i.mgr.logger.Warn("upstream allow_private enabled",
+						"upstream", i.label(),
+						"transport", i.spec.Transport,
+						"host", u.Hostname(),
+						"port", port,
+					)
 				}
-				i.mgr.logger.Warn("upstream allow_private enabled",
-					"upstream", i.label(),
-					"transport", i.spec.Transport,
-					"host", u.Hostname(),
-					"port", port,
-				)
-			}
+			})
 		}
 		built, err := transport.BuildUpstreamTransport(transport.UpstreamHTTPOptions{
 			Transport:    i.spec.Transport,
@@ -384,7 +388,7 @@ func (i *Instance) initialize(ctx context.Context, ready chan struct{}) {
 	}
 	// Publish tools before waking waiters so their subsequent view reads see them.
 	i.publishTools(tools)
-	if i.mgr.logger != nil {
+	if i.mgr != nil && i.mgr.logger != nil {
 		i.mgr.logger.Debug("upstream initialized",
 			"upstream", i.label(),
 			"transport", i.spec.Transport,
@@ -585,7 +589,7 @@ func (i *Instance) refreshIfStale(ctx context.Context) {
 			}
 		}
 		i.mu.Unlock()
-		if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+		if i.mgr != nil && i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
 			i.mgr.logger.Debug("upstream tools refresh failed",
 				"upstream", i.label(),
 				"transport", i.spec.Transport,
@@ -609,7 +613,7 @@ func (i *Instance) refreshIfStale(ctx context.Context) {
 	}
 	i.mu.Unlock()
 	i.publishTools(tools)
-	if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+	if i.mgr != nil && i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
 		i.mgr.logger.Debug("upstream tools refreshed",
 			"upstream", i.label(),
 			"transport", i.spec.Transport,
@@ -644,7 +648,7 @@ func (i *Instance) onToolListChanged() {
 				i.recordInfraFailureLocked()
 			}
 			i.mu.Unlock()
-			if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+			if i.mgr != nil && i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
 				i.mgr.logger.Debug("upstream tools refresh failed",
 					"upstream", i.label(),
 					"transport", i.spec.Transport,
@@ -668,7 +672,7 @@ func (i *Instance) onToolListChanged() {
 		}
 		i.mu.Unlock()
 		i.publishTools(tools)
-		if i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
+		if i.mgr != nil && i.mgr.logger != nil && i.mgr.logger.Enabled(ctx, slog.LevelDebug) {
 			i.mgr.logger.Debug("upstream tools refreshed",
 				"upstream", i.label(),
 				"transport", i.spec.Transport,
@@ -861,7 +865,7 @@ func (i *Instance) reclaim(reason, newState string) {
 	if sessions := session; sessions != nil {
 		// close outside lock
 		i.mu.Unlock()
-		if i.mgr.logger != nil {
+		if i.mgr != nil && i.mgr.logger != nil {
 			i.mgr.logger.Debug("upstream instance reclaimed",
 				"upstream", i.label(),
 				"transport", i.spec.Transport,

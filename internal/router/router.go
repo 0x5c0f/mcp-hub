@@ -66,7 +66,12 @@ func toRPCError(e *AppError) error {
 }
 
 func rpcInvalidParams(msg string) error {
-	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: msg}
+	return rpcInvalidParamsReason(msg, "invalid_params")
+}
+
+func rpcInvalidParamsReason(msg, reason string) error {
+	b, _ := json.Marshal(map[string]any{"reason": reason})
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: msg, Data: b}
 }
 
 type profileLimiter struct {
@@ -194,12 +199,12 @@ func (r *Router) Call(ctx context.Context, exposedName string, rawArgs json.RawM
 	switch exposedName {
 	case "find_tools":
 		if !ev.Collapsed {
-			return nil, rpcInvalidParams(unknownToolMsg(exposedName))
+			return nil, rpcInvalidParamsReason(unknownToolMsg(exposedName), "unknown_tool")
 		}
 		return r.handleFind(ctx, profileName, ev, view, loaded, rawArgs)
 	case "call_tool":
 		if !ev.Collapsed {
-			return nil, rpcInvalidParams(unknownToolMsg(exposedName))
+			return nil, rpcInvalidParamsReason(unknownToolMsg(exposedName), "unknown_tool")
 		}
 		return r.handleCallTool(ctx, profileName, ev, view, loaded, rawArgs)
 	}
@@ -214,11 +219,11 @@ func (r *Router) Call(ctx context.Context, exposedName string, rawArgs json.RawM
 	}
 	if !ok {
 		r.logToolEvent(ctx, profileName, "", exposedName, "denied", "unknown_tool")
-		return nil, rpcInvalidParams(unknownToolMsg(exposedName))
+		return nil, rpcInvalidParamsReason(unknownToolMsg(exposedName), "unknown_tool")
 	}
 	if !ev.IsDirect(def.Key) {
 		r.logToolEvent(ctx, profileName, def.Key.Upstream, exposedName, "denied", "collapsed_hidden")
-		return nil, rpcInvalidParams(unknownToolMsg(exposedName))
+		return nil, rpcInvalidParamsReason(unknownToolMsg(exposedName), "unknown_tool")
 	}
 	res, ae := r.invoke(ctx, profileName, ev, def, rawArgs)
 	if ae != nil {
@@ -230,7 +235,7 @@ func (r *Router) Call(ctx context.Context, exposedName string, rawArgs json.RawM
 			return nil, context.Canceled
 		}
 		if ae.Code == 0 {
-			return nil, rpcInvalidParams(ae.Message)
+			return nil, rpcInvalidParamsReason(ae.Message, ae.Reason)
 		}
 		return nil, toRPCError(ae)
 	}

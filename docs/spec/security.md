@@ -144,7 +144,7 @@ Token (name, token_hash, profile, disabled)
 - 每个 HTTP 上游可选 `allow_private: true`（默认 `false`）。
 - 生效范围：仅该上游配置的 URL host:port；该上游解析到的地址允许回环、RFC1918、ULA、CGNAT、`198.18.0.0/15`（fake-IP/基准网段）等类别，并同样固定解析结果拨号。
 - **始终禁止**：链路本地与云元数据（`169.254.0.0/16`、`fe80::/10`、`fd00:ec2::254`）、组播、未指定地址、非 HTTP(S) scheme、userinfo、IPv6 zone。即使 `allow_private: true` 也不放行。
-- 放行生效时记录 `WARN` 级结构化日志（上游名、host、端口），不含 headers/env。
+- 放行生效时记录 `WARN` 级结构化日志（上游名、transport、host、端口；每个实例只记录一次），不含 headers/env。
 
 ### 4.5 重定向与 Legacy SSE endpoint
 
@@ -174,25 +174,32 @@ Token (name, token_hash, profile, disabled)
 - POSIX：`SysProcAttr{Setpgid: true}`，子进程独立进程组；stdout 用自有 `os.Pipe()` 读取（不复用 `exec.StdoutPipe`，避免 `Wait` 关闭读端导致最后一个响应丢失）。
 - 终止顺序：关闭 stdin → 等待 `process.shutdown_grace_period`（默认 5s）内自然退出 → `kill(-pgid, SIGTERM)` → 再等宽限期上限 → `kill(-pgid, SIGKILL)`，最后等待并回收（`waitpid`），避免僵尸进程与孙进程残留。忽略 SIGTERM 的测试上游必须在宽限期后被 SIGKILL 清理。
 - stdout 仅作为协议帧（换行分隔 JSON-RPC）。非法 JSON、超长帧（固定上限 16 MiB，当前不提供配置项）、尾随脏数据 → 视为协议错误，记录错误并终止/标记上游异常，**不跳过非法数据继续解析**。
-- stderr：独立 goroutine 读取到有界环形缓冲（`process.max_stderr_bytes` 默认 64 KiB），按行采样/限速记录到 `DEBUG`/`WARN`（截断到 512 字节，脱敏）；**不**转发给 MCP 客户端；上游启动失败时仅向日志输出最后一行截断文本（不含环境变量）。
+- stderr：独立 goroutine 读取到有界环形缓冲（`process.max_stderr_bytes` 默认 64 KiB），仅用于内部诊断；当前**不**写入日志、**不**转发给 MCP 客户端，避免上游 stderr 中的凭据/用户数据泄漏。
 - 支持 Linux（一等，systemd）与 Windows 10+（Job Object 进程树、`.cmd/.bat` 经 `cmd.exe /c`、SCM 服务）；macOS 使用 POSIX 实现但未纳入验收门禁。
 
 ## 6. 日志、指标与错误脱敏
 
 ### 6.1 日志（slog 结构化）
 
-允许字段：`ts`、`level`、`request_id`（每 HTTP 请求随机生成，响应头 `X-Request-Id`）、`profile`、`upstream`、`transport`、`scope`、`method`（受控枚举）、`tool`/`raw_tool`（工具暴露名/上游原名，不含参数）、`server`、`state`/`from`/`to`、`duration_ms`、`connect_ms`、`list_ms`、`result`、`reason`/`error_reason`、`error_code`、`error`（经 `SanitizeError` 去除 URL userinfo/query、换行折叠并截断）、`is_error`、`result_bytes`、`response_bytes`、`tools_count`、`has_next_cursor`、`total`/`returned`/`suggestions`、`client`/`client_version`/`protocol_version`、`http_method`/`http_path`（不含 query）/`http_status`、`pid`、`tools`、`trigger`、`count`、`attempt` 等有界元数据。DEBUG 模式额外记录 HTTP 访问摘要、上游状态流转/初始化耗时/工具刷新/熔断器、`find_tools`/`call_tool`/`tool call start|complete`、stdout 子进程启动退出等流程元数据；字段值均受 `log.max_field_bytes` 截断。
+允许字段：所有字段只能是**有界元数据**（名称、受控枚举、计数、字节数、耗时、状态、端口、主机名等，字符串值受 `log.max_field_bytes` 截断）。当前字段清单：
 
-传给 go-sdk 的 SDK logger 会先滤除 `session_id` 等会话标识字段，再按同一级别/截断规则输出，并过滤一种已知无害噪声：短生命周期 stateless 流关闭后 SDK 报出的 `notifications/*` `undelivered message: stream not connected or already closed` 警告（真实投递失败仍会输出）。
+- 基础/HTTP：`ts`、`level`、`msg`、`request_id`（每 HTTP 请求随机生成，响应头 `X-Request-Id`）、`http_method`、`http_path`（仅路径，不含 query）、`http_status`、`response_bytes`、`duration_ms`
+- MCP/工具：`profile`、`method`（受控枚举）、`result`、`reason`/`error_reason`、`error_code`、`error`（经 `SanitizeError` 去除 URL userinfo/query、折叠换行并截断）、`tool`/`raw_tool`（暴露名/上游原名，不含参数）、`server`、`is_error`、`tools_count`、`has_next_cursor`、`arguments_bytes`、`query_bytes`、`name`、`limit`、`returned`、`total`、`suggestions`、`result_bytes`、`trigger`、`client`/`client_version`/`protocol_version`
+- 上游/进程：`upstream`、`transport`、`host`、`port`、`from`/`to`、`previous`、`failures`、`retry_after_ms`、`connect_ms`、`list_ms`、`tools`、`pid`、`to_state`、`reason`、`busy`、`drain_timeout_ms`、`requester`、`victim`
+- 调度/配置：`entries`、`instances`、`created`、`reused`、`drained`、`max_processes`、`targets`、`refresh`、`count`、`attempt`、`warning`、`version`、`listen`、`mcp_path`、`auth_enabled`
+
+DEBUG 模式额外记录 HTTP 访问摘要（跳过成功的 `/healthz`/`/readyz`/`/metrics` GET）、上游状态流转/初始化耗时/工具刷新/熔断器、`find_tools`/`call_tool`/`tool call start|complete`、stdio 进程启动退出等流程元数据。上游状态/进程生命周期事件通常是实例级、不含 `request_id`；HTTP/MCP 请求与工具调用/ensure 事件通过 `request_id` 关联。
+
+传给 go-sdk 的 SDK logger 会先滤除 `session_id` 等会话标识字段，再按同一截断规则输出，且固定只输出 WARN 及以上；同时过滤一种已知无害噪声：`WARN` 级单行、以 `calling notifications/` 开头、以 `undelivered message: stream not connected or already closed` 结尾的短生命周期 stateless 流已关闭投递警告（多错误合并或真实投递失败仍会输出）。
 
 禁止记录：
 
 - `Authorization` 头、Token 明文或哈希、上游 `headers` 值、环境变量值；
 - 工具调用参数与工具响应内容（含 `structuredContent`/`content`）；
-- 上游原始响应体、原始 stderr（只记录截断后的内部分类字段）；
-- 上游 URL 中的 userinfo 与 query（URL 记录时去掉 query）。
+- 上游原始响应体、上游原始 stderr（stderr 只进有界环形缓冲，不写日志）；
+- 上游 URL 中的 userinfo 与 query（URL 记录时去掉 query，`http_path` 不含 query）。
 
-错误消息只输出错误分类/应用错误码/request_id，不透传上游解析出的原始错误文本；`max_field_bytes` 默认 512，超出截断。
+`error_reason` 只取受控枚举（如 `schema_invalid`、`upstream_timeout`、`circuit_open`、`invalid_params`、`unknown_tool`）；`error` 字段仅允许经 `SanitizeError` 处理后的内部错误文本（去除 URL userinfo/query、折叠换行并受 `max_field_bytes` 截断），不透传未处理的上游原始错误体/响应体。`max_field_bytes` 默认 512，超出截断。
 
 ### 6.2 Prometheus
 

@@ -157,6 +157,7 @@
 ## 8. Headers 与 `_meta`
 
 - 下游 HTTP 头：`MCP-Protocol-Version`（规范常用大写 `MCP-Protocol-Version`，Go HTTP 头大小写不敏感）、`Mcp-Method`、`Mcp-Name`、`Mcp-Param-*`、`Mcp-Session-Id`、`Origin`、`Authorization`。`Mcp-Method`/`Mcp-Name` 与 body 不匹配由 SDK 返回 `-32020`（HTTP 400）；`Mcp-Name` 的 Base64 sentinel 由 SDK 解码。
+- 网关内部请求头：入口中间件对每个 HTTP 请求覆盖设置 `X-Mcp-Hub-Internal-Request-Id`（服务端生成的 `request_id`），仅用于把当前 HTTP 请求 ID 传入 SDK 有状态会话的请求上下文以实现日志关联；不参与鉴权/Host/Origin/协议校验，不下发上游，不写入日志；客户端同名头一律被服务端覆盖。
 - 中间件额外输出 `X-Request-Id` 响应头并回显到日志。
 - `_meta` 透传规则：
   - 下游 → 网关：SDK 自动校验 2026-07-28 必需的 `io.modelcontextprotocol/protocolVersion` 与 `io.modelcontextprotocol/clientCapabilities`（缺返回 `-32602`，HTTP 400）；**首版不把任何下游 `_meta` 透传到上游**：`progressToken` 丢弃（不转发进度）、`clientInfo` 不转发（上游只看到 mcp-hub 身份）、`traceparent`/`tracestate`/`baggage` 亦不转发（首版限制，已在 README 标注）；其他自定义键丢弃。

@@ -11,7 +11,7 @@
 | `-32700` | Parse error | 请求体不是合法 JSON（SDK/net/http 层） |
 | `-32600` | Invalid Request | 不是合法 JSON-RPC 2.0（缺 jsonrpc/id 等）、batch 不支持（网关不接受 JSON-RPC batch，SDK 可能返回 invalid） |
 | `-32601` | Method not found | 未实现方法：`resources/*`、`prompts/*`、`completion/complete`、`logging/setLevel`、旧版 `tools/list` 之外未注册方法等；2026-07-28 Streamable HTTP 下规范要求 HTTP 404 + `-32601` |
-| `-32602` | Invalid params | 参数结构非法、`_meta` 缺必需字段（2026-07-28，HTTP 400）、工具不存在/不可见/被折叠隐藏（统一消息 `unknown tool "<name>"`）、`find_tools` cursor/limit 非法、`call_tool` 参数形态非法、工具参数 Schema 校验失败 |
+| `-32602` | Invalid params | 参数结构非法、`_meta` 缺必需字段（2026-07-28，HTTP 400）、工具不存在/不可见/被折叠隐藏（统一消息 `unknown tool "<name>"`，`data.reason=unknown_tool`）、`find_tools` cursor/limit 非法、`call_tool` 参数形态非法、工具参数 Schema 校验失败（`data.reason=schema_invalid`）；其余 `data.reason=invalid_params` |
 | `-32603` | Internal error | 网关内部 panic 恢复后的兜底、未分类内部错误 |
 
 ## 2. MCP 规范保留错误（-32020..-32099）
