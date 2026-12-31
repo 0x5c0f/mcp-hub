@@ -9,7 +9,7 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | `push` / `pull_request`（任意分支/tag） | 质量门禁：`gofmt`、`go vet`（Linux + Windows）、`go test -race ./...`、Windows 交叉构建、`scripts/build.sh`、`scripts/smoke.sh` |
 | `.github/workflows/release.yml` | 仅 `push` tag `v*` | 校验 tag 格式 → 构建静态二进制 → 打包 → 冒烟 → 创建 GitHub Release/Prerelease |
-| `.github/workflows/release.yml` 中的 `prepare` job | 仅 tag | 校验：只接受 `vX.Y.Z` 或 `vX.Y.Z-rc.N`；其他 tag 直接失败，不会发布任何产物 |
+| `.github/workflows/release.yml` 中的 `prepare` job | 仅 tag | 校验：只有 `vX.Y.Z` 或 `vX.Y.Z-rc.N` 被视为发布 tag；其他 tag 允许推送，但标记 `valid=false`，`build`/`publish` 跳过，工作流不报错、不产生 Release |
 
 > 正常情况下只需要维护 `main` 分支；功能分支/PR 可正常触发 CI，但不产生 release。**推送 tag 是唯一发布开关。**
 
@@ -19,12 +19,12 @@
 |---|---|---|
 | `vX.Y.Z-rc.N`（如 `v0.2.0-rc.1`） | **Pre-release** | 推送预发布版本；`prerelease=true`、`make_latest=false`（不覆盖 Latest） |
 | `vX.Y.Z`（如 `v0.2.0`） | **正式 Release** | 推送正式版本；`prerelease=false`、`make_latest=true` |
-| 其他任意 tag（如 `v1.0`、`v1.2.3-beta.1`、`test`） | 拒绝 | `prepare` 输出 `Invalid tag` 并失败，不构建/不发布 |
+| 其他任意 tag（如 `v1.0`、`v1.2.3-beta.1`、`test`） | 不发布 | 允许推送；`prepare` 输出 notice 并设 `valid=false`，`build`/`publish` 自动跳过，不构建/不产生 Release（工作流整体成功） |
 
 说明：
 - 版本号去掉前缀 `v` 作为二进制版本（通过 `-X github.com/0x5c0f/mcp-hub/internal/cli.Version=<version>` 注入）、包版本与产物文件名。
 - 预发布版本在 Debian 包中写作 `0.2.0~rc.1-1`（保证升级排序低于正式版），RPM 写作 `0.2.0-0.rc.1`。
-- 当前**仅支持 `-rc.N` 预发布后缀**；如未来需要 alpha/beta，可在 `release.yml` 的 `prepare` 步骤与 `scripts/package-release.sh` 扩展。
+- 当前**仅支持 `-rc.N` 预发布后缀**；其他 tag（含 alpha/beta 或非 `vX.Y.Z` 形式）允许推送但不会产生 Release；如未来需要 alpha/beta 发布，可在 `release.yml` 的 `prepare` 步骤与 `scripts/package-release.sh` 扩展。
 
 ## 3. 发布产物（每次 tag）
 
