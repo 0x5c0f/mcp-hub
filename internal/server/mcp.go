@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -286,11 +287,12 @@ func exposedTool(d registry.ToolDef) *mcp.Tool {
 	return t
 }
 
-func findToolsTool() *mcp.Tool {
+func findToolsTool(defaultLimit, maxLimit int) *mcp.Tool {
+	schema := fmt.Sprintf(`{"type":"object","properties":{"query":{"type":"string","description":"Words describing what you want to do, or a tool name. Empty lists all visible tools."},"server":{"type":"string","description":"Only tools from this server."},"limit":{"type":"integer","minimum":1,"maximum":%d,"default":%d,"description":"Number of matches to return with full definition (Top-K)."},"cursor":{"type":"string","description":"Opaque pagination cursor from a previous find_tools result."}}}`, maxLimit, defaultLimit)
 	return &mcp.Tool{
 		Name:         "find_tools",
 		Description:  "Search the tools available to this client (named <server>__<tool>). Returns matching tools with their full description and inputSchema. Use call_tool with a returned name to run one. An empty query lists every tool.",
-		InputSchema:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Words describing what you want to do, or a tool name. Empty lists all visible tools."},"server":{"type":"string","description":"Only tools from this server."},"limit":{"type":"integer","minimum":1,"maximum":50,"default":5,"description":"Number of matches to return with full definition (Top-K)."},"cursor":{"type":"string","description":"Opaque pagination cursor from a previous find_tools result."}}}`),
+		InputSchema:  json.RawMessage(schema),
 		OutputSchema: json.RawMessage(`{"type":"object","properties":{"tools":{"type":"array","items":{"type":"object"}},"total":{"type":"integer"},"nextCursor":{"type":"string"},"suggestions":{"type":"array","items":{"type":"object"}}},"required":["tools","total"]}`),
 	}
 }

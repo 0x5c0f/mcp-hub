@@ -533,7 +533,7 @@ func (s *Server) syncProfiles() {
 			desired[d.ExposedName] = exposedTool(d)
 		}
 		if ev.Collapsed {
-			desired["find_tools"] = findToolsTool()
+			desired["find_tools"] = findToolsTool(loaded.Vals.SearchDefaultLimit, loaded.Vals.SearchMaxLimit)
 			desired["call_tool"] = callToolsTool()
 		}
 		var remove []string

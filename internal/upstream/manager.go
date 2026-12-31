@@ -107,6 +107,8 @@ func (m *Manager) Reconcile(loaded *config.Loaded) {
 	sort.Strings(profileNames)
 
 	effective := loaded.Upstreams()
+	entryKeys := make([]map[string]string, len(effective))
+	baseOwners := map[string]string{}
 	for idx := range effective {
 		eff := effective[idx]
 		u := eff.Config
@@ -122,8 +124,22 @@ func (m *Manager) Reconcile(loaded *config.Loaded) {
 			scopes = []string{registry.Scope("shared", "")}
 		}
 		rt := &RuntimeEntry{Eff: eff, Instances: map[string]*Instance{}, Order: idx}
+		entryKeys[idx] = make(map[string]string, len(scopes))
+		policyKey := instancePolicyKey(eff)
 		for _, scope := range scopes {
-			key := computeInstanceKey(eff, scope, vals)
+			baseKey := computeInstanceKey(eff, scope, vals)
+			key := baseKey
+			if ownerPolicy, ok := baseOwners[baseKey]; ok {
+				if ownerPolicy != policyKey {
+					// Identical launch config but different instance-level
+					// policy: keep the first entry on the base key (stable
+					// across reloads) and isolate later entries by policy.
+					key = derivePolicyInstanceKey(baseKey, policyKey)
+				}
+			} else {
+				baseOwners[baseKey] = policyKey
+			}
+			entryKeys[idx][scope] = key
 			inst := oldInstances[key]
 			if inst == nil {
 				inst = newInstances[key]
@@ -161,7 +177,7 @@ func (m *Manager) Reconcile(loaded *config.Loaded) {
 			scopes = []string{registry.Scope("shared", "")}
 		}
 		for _, scope := range scopes {
-			key := computeInstanceKey(eff, scope, vals)
+			key := entryKeys[idx][scope]
 			rt.Instances[scope] = newInstances[key]
 		}
 	}
@@ -229,6 +245,8 @@ func (i *Instance) updatePolicy(sp *instanceSpec) {
 	i.spec.KeepAlive = sp.KeepAlive
 	i.spec.MaxTools = sp.MaxTools
 	i.spec.MaxConcurrency = sp.MaxConcurrency
+	i.spec.Grace = sp.Grace
+	i.spec.MaxStderrBytes = sp.MaxStderrBytes
 	i.spec.Vals = sp.Vals
 	if sp.MaxConcurrency > 0 && cap(i.sem) != sp.MaxConcurrency {
 		i.sem = make(chan struct{}, sp.MaxConcurrency)

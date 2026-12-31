@@ -46,10 +46,10 @@
 
 实现要点：
 
-1. 分流器读取 POST body（受 `server.max_request_body_bytes` 限制，先读入有界缓冲）后必须**完整还原** `r.Body = io.NopCloser(bytes.NewReader(buf))` 与 `r.ContentLength`；两个 SDK handler 均会再次读取并各自施加 `StreamableHTTPOptions.MaxRequestBodyBytes`。捕获 `http.MaxBytesError` 统一返回 413。
+1. 分流器读取 POST body（受 `server.max_request_body_bytes` 限制，先读入有界缓冲）后必须**完整还原** `r.Body = io.NopCloser(bytes.NewReader(buf))` 与 `r.ContentLength`；配置上限由 `dualHandler` 用 `http.MaxBytesReader` 按当前快照统一执行，SDK 的 `StreamableHTTPOptions.MaxRequestBodyBytes` 设为极大值（避免双重截断）。捕获 `http.MaxBytesError` 统一返回 413。
 2. 版本字符串为 `YYYY-MM-DD`，字典序比较等价于时间比较（与 SDK 内部一致）。
-3. `Stateless` handler 配置：`MaxRequestBodyBytes`、`JSONResponse=false`（允许 SSE 流式返回进度）、`SessionTimeout` 不适用、`PropagateRequestCancellation=true`（2026-07-28 下 POST/SSE 断开即取消）、`StreamKeepAlive` 设为固定 15s 内部常量（长流保活，不暴露为配置项）、`DisableLocalhostProtection=false`。
-4. `Stateful` handler 配置：`MaxRequestBodyBytes`、`SessionTimeout=server.session_timeout`、`EventStore=nil`、`PropagateRequestCancellation=false`（旧版取消由 `notifications/cancelled` 或流关闭由 SDK 旧版逻辑处理）、`DisableLocalhostProtection=false`。**不使用** `CrossOriginProtection` 字段（已 Deprecated，改用外层中间件）。
+3. `Stateless` handler 配置：`MaxRequestBodyBytes`（极大值，实际上限由 `dualHandler` 执行）、`JSONResponse=false`（允许 SSE 流式返回进度）、`SessionTimeout` 不适用、`PropagateRequestCancellation=true`（2026-07-28 下 POST/SSE 断开即取消）、`StreamKeepAlive` 设为固定 15s 内部常量（长流保活，不暴露为配置项）、`DisableLocalhostProtection=false`。
+4. `Stateful` handler 配置：`MaxRequestBodyBytes`（极大值，实际上限由 `dualHandler` 执行）、`SessionTimeout=server.session_timeout`、`EventStore=nil`、`PropagateRequestCancellation=false`（旧版取消由 `notifications/cancelled` 或流关闭由 SDK 旧版逻辑处理）、`DisableLocalhostProtection=false`。**不使用** `CrossOriginProtection` 字段（已 Deprecated，改用外层中间件）。
 5. `getServer(req)` 从请求上下文取当前 Token→Profile，再返回该 Profile 对应的 `*mcp.Server`；未认证请求已被中间件拦截，不存在 nil Profile。
 
 > 规范要求/注意（`6.2.2`）：`Mcp-Protocol-Version` 是版本头，**不是**无状态模式开关；旧版 Streamable HTTP 的 Session 生命周期（`Mcp-Session-Id`、DELETE、GET SSE）仍按对应旧版规范由 SDK 实现；`2026-07-28` 请求不强制套用 Session（SDK 在 stateless/新版路径忽略 `Mcp-Session-Id`、`Last-Event-ID`，GET/DELETE 返回 405）。

@@ -72,7 +72,7 @@
 | `403 Forbidden` | Origin/Host 校验失败；旧版会话 Token 不匹配（SDK 返回 403）；未授权 `/metrics`（无认证模式仅回环） | `{"error":"forbidden"}`（HTTP 层）；SDK 会话不匹配为纯文本（SDK 行为，验收记录） |
 | `404 Not Found` | 未知路径；2026-07-28 未实现方法（规范要求，`-32601`）；旧版会话不存在（SDK） | 未知路径空体；未实现方法 JSON-RPC `-32601` |
 | `405 Method Not Allowed` | 路径不支持的方法；2026-07-28 stateless 下 GET/DELETE（SDK 返回 405 + `Allow` 头）；旧版 GET 缺少 `Mcp-Session-Id` 时为 400（SDK） | 纯文本/SDK |
-| `413 Payload Too Large` | 请求体超过 `server.max_request_body_bytes`（含预读分流器与 SDK `MaxRequestBodyBytes`） | JSON 错误或纯文本（SDK） |
+| `413 Payload Too Large` | 请求体超过 `server.max_request_body_bytes`（由 `dualHandler` 用 `http.MaxBytesReader` 执行；SDK 内部上限设为极大值避免双重截断） | JSON 错误或纯文本（SDK） |
 | `429 Too Many Requests` | 全局并发中间件拒绝；`Retry-After: 1` | JSON-RPC `1003`（若可解析）或 `{"error":"rate limited"}` |
 | `500 Internal Server Error` | 未恢复的内部错误；SDK 连接失败兜底 | JSON-RPC `-32603` 或纯文本（SDK） |
 | `503 Service Unavailable` | 仅 `/readyz`；`/mcp` 保持可用（上游故障不应导致整个网关不可用） | `{"status":"not_ready","critical_unready":[...]}` |

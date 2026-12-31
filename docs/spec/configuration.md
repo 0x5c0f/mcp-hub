@@ -23,10 +23,10 @@
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `listen` | string | `127.0.0.1:8080` | 监听地址；非回环地址需 `allow_remote: true` + `auth.enabled: true` + ≥1 个未禁用 Token |
-| `mcp_path` | string | `/mcp` | MCP 入口路径，必须以 `/` 开头且非 `/healthz`、`/readyz`、`/metrics` |
+| `mcp_path` | string | `/mcp` | MCP 入口路径：必须以 `/` 开头、非 `/`、不以 `/` 结尾，不含空白/控制字符/`?`/`#`/`%`，且非 `/healthz`、`/readyz`、`/metrics` |
 | `allow_remote` | bool | `false` | 非回环监听的安全确认开关（不改变监听地址；`listen` 非回环时必须为 `true`；回环时设为 `true` 仅产生 warning） |
-| `allowed_hosts` | []string | 派生值 | Host 头白名单（不带端口）；默认含 `listen` 主机 + 回环时 `localhost`/`127.0.0.1`/`[::1]`；反向代理需显式配置 |
-| `allowed_origins` | []string | `[]` | 允许的浏览器 Origin 精确列表（如 `https://app.example.com`）；同源自带放行 |
+| `allowed_hosts` | []string | 派生值 | Host 头白名单（精确主机名/IP，不带端口，不支持 `*`）；默认含 `listen` 主机 + 回环时 `localhost`/`127.0.0.1`/`[::1]`；`listen` 为 `0.0.0.0`/`::` 时必须显式配置；反向代理需显式配置 |
+| `allowed_origins` | []string | `[]` | 允许的浏览器 Origin 精确列表（仅 `http(s)://host[:port]`，不带路径/查询/userinfo，如 `https://app.example.com`）；同源自带放行 |
 | `max_request_body_bytes` | int | `1048576` | 请求体上限；必须 > 0 |
 | `max_header_bytes` | int | `65536` | HTTP Header 上限；必须 > 0 |
 | `max_concurrent_requests` | int | `256` | 全局并发 HTTP 请求上限；必须 > 0 |
@@ -78,25 +78,25 @@
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `collapse_threshold` | int | `10` | 默认折叠阈值（必须 ≥ 0） |
-| `search_default_limit` | int | `5` | `find_tools` 默认返回完整定义的条数（Top-K） |
-| `search_max_limit` | int | `50` | `find_tools` `limit` 上限 |
+| `search_default_limit` | int | `5` | `find_tools` 默认返回完整定义的条数（Top-K）；同步写入 `find_tools` 输入 schema 的 `default` |
+| `search_max_limit` | int | `50` | `find_tools` `limit` 上限；同步写入输入 schema 的 `maximum` |
 | `always_load_vendor_meta` | bool | `false` | 是否额外识别上游私有 `_meta`：`anthropic/alwaysLoad`、`antigravity/alwaysLoad`（非 MCP 标准） |
 | `validate_arguments` | bool | `true` | 对可解析的 inputSchema 做 JSON Schema 2020-12 参数校验 |
-| `list_ttl` | duration | `5m` | 上游工具列表缓存 TTL（上游 `ttlMs` / 通知可提前失效） |
+| `list_ttl` | duration | `5m` | 上游工具列表缓存 TTL（上游 `tools/list_changed` 通知可触发刷新；不读取上游 `ttlMs`） |
 | `list_timeout` | duration | `30s` | `tools/list` 汇总时等待单上游列表的默认超时（可被上游覆盖） |
 | `max_tools_per_upstream` | int | `1000` | 单上游工具数量上限（可被上游覆盖） |
 | `max_schema_bytes` | int | `262144` | 单工具 inputSchema/outputSchema 字节上限 |
 | `max_call_result_bytes` | int | `4194304` | 单次工具结果（序列化后）上限，超限返回错误码 1005 |
 | `max_find_query_bytes` | int | `2048` | `find_tools` 查询截断上限 |
 | `max_find_keys` | int | `64` | `find_tools` 关键词数量上限 |
-| `max_description_bytes` | int | `8192` | 返回给客户端的工具描述/`find_tools` 描述截断上限（UTF-8 安全） |
+| `max_description_bytes` | int | `8192` | 返回给客户端的工具描述/`find_tools` 描述截断上限（UTF-8 安全）；`annotations` 序列化后 > 该值×4 则丢弃 |
 
 ### 2.5 `process`
 
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `idle_timeout` | duration | `10m` | stdio 进程/上游空闲回收时间（`0` 不回收；`keep_alive: true` 的上游永不回收） |
-| `startup_timeout` | duration | `30s` | 默认上游启动+初始化超时 |
+| `startup_timeout` | duration | `30s` | 默认上游启动+初始化超时（适用于 stdio 与 HTTP/SSE 全部上游；`tools/list` 由独立 `list_timeout` 约束） |
 | `shutdown_grace_period` | duration | `5s` | 关闭 stdin 后自然退出等待；随后 SIGTERM→SIGKILL 的宽限期基准 |
 | `max_processes` | int | `50` | 全局 stdio 进程上限（含 per_profile 隔离副本）；满时驱逐最久空闲实例，无空闲可驱逐则拒绝新启动（错误码 1006） |
 | `default_cwd` | string | `""` | 上游未配置 `cwd` 时的默认工作目录；空表示 `$HOME`（无 HOME 用 mcp-hub 当前目录） |
@@ -117,6 +117,9 @@
 | `reload.auth_drain_timeout` | duration | `30s` | Token/Profile 变化热重载时的在途请求宽限与连接关闭等待 |
 | `reload.upstream_drain_timeout` | duration | `30s` | 被删除/变更实例键的上游在途请求排空等待上限；超时后取消在途调用并终止进程/连接 |
 | `reload.cancel_inflight_on_auth_change` | bool | `false` | `true` 时 auth 变化立即取消在途调用（默认允许在宽限内完成） |
+
+- `ssrf.*` 与 `http.*` 进入 HTTP/SSE 实例基础键：热重载修改后相关 HTTP/SSE 实例重建并排空旧连接，后续请求使用新策略；stdio 不受影响。
+- `process.shutdown_grace_period` / `process.max_stderr_bytes` 进入 stdio 实例基础键：热重载修改后相关 stdio 实例重建。
 
 ### 2.7 `observability`
 
@@ -316,10 +319,12 @@ upstreams:
 ## 5. 校验规则汇总（失败即拒绝）
 
 1. `version == 1`；未知字段/未知枚举/类型错误/重复 YAML 键 → 失败。
-2. 时长必须满足：`call_timeout/list_timeout/startup_timeout/dial_timeout/tls_handshake_timeout/response_header_timeout/read_header_timeout/read_timeout/idle_timeout/shutdown_timeout/auth_drain_timeout/upstream_drain_timeout > 0`；`process.idle_timeout >= 0`；`write_timeout >= 0`；`session_timeout >= 0`（0 表示不回收，需警告）。
-3. `server.listen` 可解析为 host:port；`mcp_path` 合法且不与内置路径冲突。
+2. 时长必须满足：
+   - `> 0`：`tools.list_ttl`、`tools.list_timeout`、`upstreams[].call_timeout`、`upstreams[].list_timeout`（所有 transport）、`upstreams[].startup_timeout`（所有 transport）、`process.startup_timeout`、`process.shutdown_grace_period`、`security.ssrf.*` 三个时长、`security.http.*` 三个时长、`security.reload.*` 两个时长、`server.read_header_timeout`、`server.read_timeout`、`server.idle_timeout`、`server.shutdown_timeout`；
+   - `>= 0`：`process.idle_timeout`（0 不回收）、`upstreams[].idle_timeout`（0 不回收）、`server.write_timeout`（0 不限，>0 警告）、`server.session_timeout`（0 不回收，需警告）。
+3. `server.listen` 可解析为 host:port；`mcp_path` 合法（以 `/` 开头、非 `/`、不以 `/` 结尾、不含空白/控制字符/`?`/`#`/`%`）且不与内置路径冲突；`allowed_hosts` 为精确主机名/IP（无 `*`、空白、scheme/path），`allowed_origins` 为 `http(s)://host[:port]`（无路径/查询/userinfo）。
 4. 非回环监听：`allow_remote=true`、`auth.enabled=true`、至少一个 `disabled=false` 且 `token_hash` 合法的 Token；否则失败。
-5. `auth.enabled=false` 且 `listen` 非回环 → 失败。
+5. `auth.enabled=false` 且 `listen` 非回环 → 失败；`auth.enabled=false`（回环）产生 warning：请求未鉴权、固定使用 `default` Profile，已配置 `auth.tokens` 被忽略。
 6. `auth.tokens[].name` 唯一；`token_hash` 匹配 `^sha256:[0-9a-f]{64}$`；`profile` 必须存在（或 `auth.enabled=false` 时允许 `default` 回退）。
 7. `upstreams[].name` 唯一且符合正则；transport 必填字段完整且无冲突字段；`allow_private` 仅 `streamable_http`/`sse` 可用；`isolation` 枚举合法。
 8. 至少存在一个 `enabled` 上游不是必须条件（允许仅启动网关、工具列表为空）。

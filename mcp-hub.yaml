@@ -6,6 +6,7 @@
 #
 # 默认只监听 127.0.0.1:8080，且本地回环下关闭了 Bearer 鉴权，便于直接接入本机
 # MCP 客户端（MCP 端点：http://127.0.0.1:8080/mcp）。
+# 注意：auth.enabled=false 时 check-config 与启动日志会提示未鉴权 warning（仅限回环）。
 #
 # 说明：server.listen 决定实际监听的地址；server.allow_remote 只是「确认允许非回环
 # 监听」的安全闸门，不会把 127.0.0.1 改成对外地址。

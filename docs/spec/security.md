@@ -31,7 +31,7 @@
 
 ### 2.2 Host 与 Origin 校验（自建中间件 + SDK 兜底）
 
-1. **Host 白名单**：`server.allowed_hosts` 默认由 `listen` 派生：回环监听时包含 `localhost`、`127.0.0.1`、`[::1]` 以及 `listen` 中的主机；非回环时必须显式配置（若为空则默认只包含 `listen` 的主机名/IP）。比较前去掉端口、统一小写；不匹配返回 HTTP 403。反向代理场景必须把对外域名加入 `allowed_hosts`，默认不信任 `X-Forwarded-*`。
+1. **Host 白名单**：`server.allowed_hosts` 默认由 `listen` 派生：回环监听时包含 `localhost`、`127.0.0.1`、`[::1]` 以及 `listen` 中的主机；具体非回环主机名/IP 的 `listen` 为空时自动派生该主机；`listen` 为 `0.0.0.0` 或 `::` 时必须显式配置（留空校验失败）。只接受精确主机名/IP，不支持通配符 `*`，禁止空白、scheme/path；比较前去掉端口、统一小写；不匹配返回 HTTP 403。反向代理场景必须把对外域名加入 `allowed_hosts`，默认不信任 `X-Forwarded-*`。
 2. **Origin 校验**：规范要求“存在但非法的 Origin 必须返回 403”（`specification/2026-07-28/basic/transports/streamable-http.mdx` Security & Endpoint），同时非浏览器 MCP 客户端通常**不带 Origin**，不能一律拒绝。
    - 请求无 `Origin`：放行（仍必须通过 Token 认证），按非浏览器客户端处理。
    - 请求带 `Origin`：`null` 或无法解析 → 403；与请求自身同源（scheme 由 `r.TLS` 判断，host 取请求 Host）→ 放行；在 `server.allowed_origins` 精确列表（如 `https://app.example.com`，不带路径）中 → 放行；否则 403。
@@ -43,14 +43,14 @@
 
 | 限制 | 配置项 | 默认值 | 超限行为 |
 |---|---|---|---|
-| 请求体大小 | `server.max_request_body_bytes` | 1 MiB | HTTP 413（SDK `MaxRequestBodyBytes` 同时设为该值） |
+| 请求体大小 | `server.max_request_body_bytes` | 1 MiB | HTTP 413（由 `dualHandler` 用 `http.MaxBytesReader` 按当前快照执行；SDK 内部上限设为极大值避免双重截断） |
 | Header 大小 | `server.max_header_bytes` | 64 KiB | net/http 431/连接关闭 |
 | 全局并发请求（POST 非流式） | `server.max_concurrent_requests` | 256 | 立即返回 HTTP 429 + `Retry-After: 1`（JSON-RPC 请求附 JSON-RPC error code 1003） |
 | SSE 长流连接 | 内部上限（固定 256） | 256 | 旧版 GET/DELETE 与现代 `subscriptions/listen` 使用独立流上限，**不占用** POST 并发额度；超限返回 429（reason=`limit_sse_streams`） |
 | Profile 工具调用并发 | `profiles.<p>.max_concurrency` | 8 | JSON-RPC error code 1003 |
 | Profile 速率 | `profiles.<p>.rate_limit.requests_per_minute` | 0（关闭） | JSON-RPC error code 1003 |
 | 工具结果大小 | `tools.max_call_result_bytes` | 4 MiB | JSON-RPC error code 1005（不截断结果，避免数据失真） |
-| `find_tools` 查询 | 固定上限：2048 字节、64 个关键词 | — | 截断查询；不做无限扫描 |
+| `find_tools` 查询 | `tools.max_find_query_bytes`=2048 字节、`tools.max_find_keys`=64 个关键词（可配置） | 2048 / 64 | 截断查询；不做无限扫描 |
 | 上游工具数 | `tools.max_tools_per_upstream` / 上游 `max_tools` | 1000 | 超出部分忽略并记录 `WARN` 与指标 |
 | 工具 Schema 大小 | `tools.max_schema_bytes` | 256 KiB | 超过上限的工具在 `tools/list` 与 `find_tools` 中省略并记录 `WARN`（见 `api-contract.md`） |
 
@@ -173,7 +173,7 @@ Token (name, token_hash, profile, disabled)
 
 - POSIX：`SysProcAttr{Setpgid: true}`，子进程独立进程组；stdout 用自有 `os.Pipe()` 读取（不复用 `exec.StdoutPipe`，避免 `Wait` 关闭读端导致最后一个响应丢失）。
 - 终止顺序：关闭 stdin → 等待 `process.shutdown_grace_period`（默认 5s）内自然退出 → `kill(-pgid, SIGTERM)` → 再等宽限期上限 → `kill(-pgid, SIGKILL)`，最后等待并回收（`waitpid`），避免僵尸进程与孙进程残留。忽略 SIGTERM 的测试上游必须在宽限期后被 SIGKILL 清理。
-- stdout 仅作为协议帧（换行分隔 JSON-RPC）。非法 JSON、超长帧（默认上限 16 MiB，可配）、尾随脏数据 → 视为协议错误，记录错误并终止/标记上游异常，**不跳过非法数据继续解析**。
+- stdout 仅作为协议帧（换行分隔 JSON-RPC）。非法 JSON、超长帧（固定上限 16 MiB，当前不提供配置项）、尾随脏数据 → 视为协议错误，记录错误并终止/标记上游异常，**不跳过非法数据继续解析**。
 - stderr：独立 goroutine 读取到有界环形缓冲（`process.max_stderr_bytes` 默认 64 KiB），按行采样/限速记录到 `DEBUG`/`WARN`（截断到 512 字节，脱敏）；**不**转发给 MCP 客户端；上游启动失败时仅向日志输出最后一行截断文本（不含环境变量）。
 - 支持 Linux（一等，systemd）与 Windows 10+（Job Object 进程树、`.cmd/.bat` 经 `cmd.exe /c`、SCM 服务）；macOS 使用 POSIX 实现但未纳入验收门禁。
 

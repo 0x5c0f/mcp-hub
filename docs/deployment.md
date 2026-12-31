@@ -17,12 +17,12 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/0x5c0f/mcp-hub/in
   -o dist/mcp-hub ./cmd/mcp-hub
 install -m 0755 dist/mcp-hub /usr/local/bin/mcp-hub
 
-# 3. 生成 Token（只显示一次明文）并写入配置
-mcp-hub token generate --name server --profile default
-
-# 4. 配置（示例）——注意非回环或经代理时设置 allowed_hosts
+# 3. 复制示例配置（默认仅回环监听、auth.enabled=false，本机可直接使用）
 install -m 0640 -o root -g mcp-hub examples/config.yaml /etc/mcp-hub/config.yaml
 $EDITOR /etc/mcp-hub/config.yaml
+#    如需鉴权或对外提供服务：先执行 `mcp-hub token generate --name server --profile default`，
+#    再按配置注释同时设置 auth.enabled: true + token_hash、server.listen 为非回环地址、
+#    server.allow_remote: true、server.allowed_hosts（0.0.0.0 时必填）
 mcp-hub check-config --config /etc/mcp-hub/config.yaml
 
 # 5. 安装 systemd 服务

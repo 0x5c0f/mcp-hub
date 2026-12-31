@@ -1,6 +1,12 @@
-# Example mcp-hub configuration.
-# Generate a token hash with:
-#   mcp-hub token generate --name laptop --profile default
+# Example mcp-hub configuration (local loopback, ready to run after editing upstreams).
+#
+# Out of the box this listens on 127.0.0.1:8080 without bearer auth, so local
+# MCP clients can connect immediately (check-config prints an informational
+# warning for auth.enabled=false). To expose the service remotely, do ALL of:
+#   1) mcp-hub token generate --name laptop --profile default
+#   2) auth.enabled: true and add the printed token_hash (disabled: false)
+#   3) server.listen: "0.0.0.0:8080" (or a specific interface IP)
+#   4) server.allow_remote: true and server.allowed_hosts: ["<actual Host>"]
 version: 1
 
 server:
@@ -11,12 +17,13 @@ server:
   # allowed_origins: ["https://app.example.com"]
 
 auth:
-  enabled: true
-  tokens:
-    - name: "laptop"
-      profile: "default"
-      token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-      disabled: true # replace token_hash above with a real hash and set disabled: false
+  enabled: false
+  # For remote access, enable auth and configure a real token hash:
+  # tokens:
+  #   - name: "laptop"
+  #     profile: "default"
+  #     token_hash: "sha256:<output of `mcp-hub token generate`>"
+  #     disabled: false
 
 profiles:
   default:

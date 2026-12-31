@@ -53,7 +53,7 @@ cp docs/config-template.yaml ./mcp-hub.yaml
   - `${FILE:/abs/path}`：读取普通文件（会跟随符号链接后检查目标为普通文件；≤64 KiB，去单个末尾 `\n` 或 `\r\n`，含 NUL 拒绝，读取有硬上限）；仅允许在配置校验阶段解析，不写日志。
   - 展开结果**不再递归展开**；不进入日志/指标/健康检查；实例复用键仅使用其哈希摘要。
   - 其他字段出现 `${...}` 按普通字符串处理（不展开）。
-- `check-config` 退出码：`0` 有效；`2` 配置错误/文件不存在。`serve` 启动失败退出码 `1`。warnings 打印到 stderr（`--json` 时输出在 `warnings` 字段）。
+- `check-config` 退出码：`0` 有效；`2` 配置错误/文件不存在。`serve` 启动失败退出码 `1`。warnings 打印到 stderr（`--json` 时输出在 `warnings` 字段），覆盖：`auth.enabled=false`（未鉴权/Token 被忽略）、`auth.enabled=true` 但无有效 Token、`server.allow_remote=true` 但 `listen` 为回环、`server.write_timeout > 0`、`server.session_timeout=0`、`upstreams[].keep_alive=true` 与显式 `idle_timeout` 冲突等。
 
 ### 0.3 `listen` 与 `allow_remote` 的关系（常见疑问）
 
@@ -65,6 +65,21 @@ cp docs/config-template.yaml ./mcp-hub.yaml
   3. `auth.enabled: true` + 至少一个未禁用 `token_hash`
   4. `server.allowed_hosts`（`0.0.0.0`/`::` 时必填，如 `["127.0.0.1","hub.example.com"]`；按需配置 `allowed_origins`）
 - 只改 `allow_remote: true` 但 `listen` 仍是 `127.0.0.1:8080`：服务仍只监听本机（`check-config`/`serve` 会给出 warning 提示）。反过来，只改 `listen: "0.0.0.0:8080"` 而 `allow_remote: false`：配置校验失败并提示需要 `allow_remote: true`。
+
+### 0.4 同名/相近字段辨析（层级关系与语义边界）
+
+| 容易混淆的字段 | 作用域 / 关系 | 结论 |
+|---|---|---|
+| `server.max_concurrent_requests` / `profiles.<p>.max_concurrency` / `upstreams[].max_concurrency` | 三层独立闸门：全局非流式 POST（默认 256）→ 本 Profile `tools/call`（默认 8）→ 该上游实例请求（默认 0 不限，含 `tools/list`） | 不是重复实现，但三层可分别触发；SSE 长流另有固定 256 上限，不占全局 POST 额度 |
+| `server.idle_timeout` / `process.idle_timeout` / `upstreams[].idle_timeout` / `security.http.idle_connection_timeout` | HTTP keep-alive 连接空闲 → stdio/实例空闲回收（默认 10m，0 不回收；可被上游覆盖）→ 上游 HTTP 连接池空闲连接（90s） | 作用对象不同；`upstreams[].idle_timeout` 覆盖 `process.idle_timeout`，`keep_alive: true` 使回收失效（显式配置 >0 的 `idle_timeout` 会 warning） |
+| `tools.collapse_threshold` / `profiles.<p>.collapse.threshold` | 全局默认值 vs 每个 Profile 覆盖值 | Profile 未显式设置时继承全局；显式 `0` 是有效阈值，**省略**才继承 |
+| `tools.list_timeout` / `upstreams[].list_timeout` / `security.http.response_header_timeout` | 默认单上游 `tools/list` 等待上限（整次列表调用）vs 上游覆盖 vs 非流式 HTTP 响应头等待 | 前两者是同一字段的默认/覆盖关系；`response_header_timeout` 只约束响应头，不能替代列表超时 |
+| `process.startup_timeout` / `upstreams[].startup_timeout` / `tools.list_timeout` | 所有 transport 的上游启动+初始化（Connect）默认超时（30s）及其覆盖；`tools/list` 由独立 list_timeout 约束 | 字段位于 `process` 章节是历史命名，但**对 HTTP/SSE 上游同样生效**；不覆盖 `tools/list` |
+| `security.ssrf.max_redirects` / `security.reload.upstream_drain_timeout` | HTTP 重定向上限 vs 删除/键变更实例的在途排空上限 | 不同阶段；前者校验每一跳 SSRF，后者只等待在途请求结束 |
+| `process.max_stderr_bytes` / `process.shutdown_grace_period` | 子进程 stderr 环形缓冲上限 / 停止进程宽限期 | 均在**子进程启动时**生效；热重载修改会使受影响的 stdio 实例重建（旧实例排空后停止） |
+| `upstreams[].call_timeout` / `upstreams[].critical` | 条目级策略（管理器按条目读取） | 不进入共享实例键；相同的启动配置条目可共享实例但各自有独立 `call_timeout`/`critical` |
+| `process.env_whitelist` / `upstreams[].env_allow` / `upstreams[].env` | 基础宿主机白名单 → 额外继承指定宿主机变量 → 显式键值 | 三层叠加；显式 `env` 同名校验后覆盖；敏感值通过 `${ENV:...}`/`${FILE:...}` 引用，不写日志 |
+| `auth.enabled` / `observability.metrics.require_auth` | 全局 Bearer 鉴权总开关 vs `/metrics` 是否要求 Token | `auth.enabled=false` 时 `metrics.require_auth` 不生效（仅回环可访问 `/metrics`）；此时 `auth.tokens` 被忽略并输出 warning |
 
 ---
 
@@ -81,19 +96,19 @@ cp docs/config-template.yaml ./mcp-hub.yaml
 | 字段 | 类型 | 默认 | 校验 / 约束 | 作用与建议 |
 |---|---|---|---|---|
 | `listen` | string `host:port` | `127.0.0.1:8080` | 必须是合法 host:port；**非回环地址**（含 `0.0.0.0`、`:8080`、局域网 IP）必须同时满足：`allow_remote: true` + `auth.enabled: true` + 至少一个未禁用 Token，否则拒绝启动 | 监听地址与端口。默认仅本机可访问。可用 `--listen` 覆盖 |
-| `mcp_path` | string | `/mcp` | 必须以 `/` 开头、不能以 `/` 结尾、不能是 `/`、`/healthz`、`/readyz`、`/metrics` | 对外 MCP Streamable HTTP 入口路径。客户端连接 `http://<listen><mcp_path>` |
+| `mcp_path` | string | `/mcp` | 必须以 `/` 开头、不能以 `/` 结尾、不能是 `/`、`/healthz`、`/readyz`、`/metrics`；不能包含空白/控制字符、`?`、`#`、`%`（否则端点不可达） | 对外 MCP Streamable HTTP 入口路径。客户端连接 `http://<listen><mcp_path>` |
 | `allow_remote` | bool | `false` | 仅当 `listen` 非回环时必须为 `true`；否则启动失败 | 显式确认允许远程监听（安全闸门之一） |
-| `allowed_hosts` | []string | 自动派生 | 不能匹配则 HTTP 403；可写不带端口的主机名，如 `hub.example.com`、`127.0.0.1`、`[::1]` | Host 头白名单（防 DNS rebinding/错误 Host）。回环监听默认含 `localhost`/`127.0.0.1`/`[::1]`；反向代理/对外域名必须显式加入 |
-| `allowed_origins` | []string | `[]` | 必须为 `scheme://host[:port]` 精确 Origin（不带路径/查询）；`null` 永远拒绝 | 浏览器请求带 `Origin` 时才校验：同源始终允许；其他必须命中此列表；无 `Origin` 的非浏览器 MCP 客户端放行（仍需 Token） |
+| `allowed_hosts` | []string | 自动派生 | 精确主机名/IP（不带端口）；**不支持通配符 `*`**，禁止空白、scheme、path、`?`/`#`；不匹配返回 HTTP 403 | Host 头白名单（防 DNS rebinding/错误 Host）。回环监听默认含 `localhost`/`127.0.0.1`/`[::1]`；反向代理/对外域名必须显式加入；`listen` 为 `0.0.0.0`/`::` 时必填 |
+| `allowed_origins` | []string | `[]` | 必须为 `http(s)://host[:port]` 精确 Origin（不带路径/查询/userinfo）；`null` 永远拒绝 | 浏览器请求带 `Origin` 时才校验：同源始终允许；其他必须命中此列表；无 `Origin` 的非浏览器 MCP 客户端放行（仍需 Token） |
 | `max_request_body_bytes` | int64 | `1048576`（1 MiB） | 必须 > 0；超限 HTTP 413 | 单次 HTTP 请求体上限；热重载后按新快照即时生效 |
 | `max_header_bytes` | int | `65536`（64 KiB） | 必须 > 0 | HTTP 请求头上限（`http.Server.MaxHeaderBytes`） |
 | `max_concurrent_requests` | int | `256` | 必须 > 0；超限 HTTP 429 + `Retry-After: 1`（JSON-RPC 1003 `limit_concurrency`） | 全局并发上限（非流式 POST）。旧版 GET/DELETE 与 2026-07-28 `subscriptions/listen` 使用独立 256 长流上限，不占此额度 |
 | `read_header_timeout` | duration | `10s` | > 0 | 读取 HTTP 请求头超时 |
 | `read_timeout` | duration | `30s` | > 0 | 读取 HTTP 请求超时（含请求体读取） |
-| `write_timeout` | duration | `0s` | ≥ 0；0 = 不限制 | 写响应超时；SSE 长流必须保持 0 |
+| `write_timeout` | duration | `0s` | ≥ 0；0 = 不限制；> 0 会输出 warning（可能截断 SSE/长流） | 写响应超时；SSE 长流必须保持 0 |
 | `idle_timeout` | duration | `120s` | > 0 | HTTP keep-alive 空闲连接超时 |
 | `shutdown_timeout` | duration | `30s` | > 0 | SIGTERM/SIGINT 后优雅关闭总时限（HTTP 关闭 + 上游停止） |
-| `session_timeout` | duration | `30m` | ≥ 0；0 表示永不回收并输出 WARN | 旧版（≤2025-11-25）有状态 `Mcp-Session-Id` 会话空闲超时；修改后需重启完全生效 |
+| `session_timeout` | duration | `30m` | ≥ 0；0 表示永不回收并输出 WARN | 旧版（≤2025-11-25）有状态 `Mcp-Session-Id` 会话空闲超时；修改后需重启（或触发 auth 变更重建 handler）才完全生效 |
 
 ---
 
@@ -103,7 +118,7 @@ cp docs/config-template.yaml ./mcp-hub.yaml
 
 | 字段 | 类型 | 默认 | 校验 / 约束 | 作用与建议 |
 |---|---|---|---|---|
-| `enabled` | bool | `true` | `false` 时只允许 `listen` 为回环地址（否则启动失败）；`true` 且无有效 Token 时回环可启动但所有请求 401（输出 WARN），非回环拒绝启动 | 是否启用 Bearer Token 鉴权。本地免 Token 可设 `false`（仅限回环）；对外必须 `true` |
+| `enabled` | bool | `true` | `false` 时只允许 `listen` 为回环地址（否则启动失败），并输出 warning：请求未鉴权、固定使用 `default` Profile、已配置 `auth.tokens` 被忽略；`true` 且无有效 Token 时回环可启动但所有请求 401（输出 WARN），非回环拒绝启动 | 是否启用 Bearer Token 鉴权。本地免 Token 可设 `false`（仅限回环）；对外必须 `true` |
 | `tokens` | list | `[]` | 最多 256 项；`name` 唯一；`token_hash` 必须匹配 `^sha256:[0-9a-f]{64}$`；`profile` 必须存在 | Token 条目列表。认证时对未禁用 Token 做 SHA-256 常量时间比较；失败统一 HTTP 401 `{"error":"unauthorized"}` |
 
 ### 3.2 `auth.tokens[]`
@@ -151,8 +166,8 @@ printf '%s' "$TOKEN" | ./dist/mcp-hub token hash   # 手动核对哈希
 | 字段 | 类型 | 默认 | 校验 | 作用 / 使用建议 |
 |---|---|---|---|---|
 | `collapse_threshold` | int | `10` | ≥ 0 | 全局默认折叠阈值；Profile 未显式设置 `collapse.threshold` 时使用 |
-| `search_default_limit` | int | `5` | > 0 且 ≤ `search_max_limit` | `find_tools` 未传 `limit` 时返回的完整定义条数（Top-K） |
-| `search_max_limit` | int | `50` | > 0 | `find_tools` 的 `limit` 上限；超出返回 `-32602` |
+| `search_default_limit` | int | `5` | > 0 且 ≤ `search_max_limit` | `find_tools` 未传 `limit` 时返回的完整定义条数（Top-K）；同时写入 `find_tools` 输入 schema 的 `default` |
+| `search_max_limit` | int | `50` | > 0 | `find_tools` 的 `limit` 上限；超出返回 `-32602`；同时写入输入 schema 的 `maximum`（热重载后 schema 随配置更新） |
 | `always_load_vendor_meta` | bool | `false` | bool | 是否识别上游私有 `_meta`：`anthropic/alwaysLoad`、`antigravity/alwaysLoad`（非 MCP 标准）作为 always_load 补充；推荐用 Profile `always_load` 显式控制 |
 | `validate_arguments` | bool | `true` | bool | 调用前是否用 JSON Schema 2020-12 校验工具参数。仅校验可解析的 2020-12 根 `type:"object"` schema；draft-07、外部 `$ref`、无法解析/过大（schema 节点>10000）时跳过校验并放行；校验失败返回 `-32602` 且不调用上游 |
 | `list_ttl` | duration | `5m` | > 0 | 上游工具列表缓存 TTL；同时作为下游 2026-07-28 `tools/list` 的 `ttlMs` 提示值 |
@@ -161,8 +176,8 @@ printf '%s' "$TOKEN" | ./dist/mcp-hub token hash   # 手动核对哈希
 | `max_schema_bytes` | int | `262144`（256 KiB） | > 0 | 单个工具 `inputSchema`/`outputSchema` 字节上限；超限工具被丢弃并告警 |
 | `max_call_result_bytes` | int64 | `4194304`（4 MiB） | > 0 | 工具结果序列化后上限；超限返回 JSON-RPC 1005（`call_tool` 返回 `isError:true` 文本 `result too large`）；`find_tools` 超限会自动减少返回条数 |
 | `max_find_query_bytes` | int | `2048` | > 0 | `find_tools` 查询截断上限（UTF-8 安全） |
-| `max_find_keys` | int | `64` | > 0 | `find_tools` 最多分析的关键词数量 |
-| `max_description_bytes` | int | `8192` | > 0 | 工具 `description`/`title` 截断上限；超限 `annotations` 丢弃；Icons 限制最多 16 个且总 JSON 字节 ≤64 KiB |
+| `max_find_keys` | int | `64` | > 0 | `find_tools` 查询最多分析的关键词（token）数量 |
+| `max_description_bytes` | int | `8192` | > 0 | 工具 `description`/`title` 截断上限；`annotations` 序列化后超过 `max_description_bytes*4` 则丢弃；Icons 限制最多 16 个且总 JSON 字节 ≤64 KiB |
 
 **工具命名**：对外暴露名 `<server>__<tool>`（server 名为上游名；tool 名清洗 `[^A-Za-z0-9_-]+`→`-`，结果为空用 `tool`；总长 ≤64 字节；冲突按确定性顺序追加 `_2`、`_3`…）。`find_tools`/`call_tool` 为保留折叠工具名（不含 `__`，不会冲突）。
 
@@ -172,13 +187,13 @@ printf '%s' "$TOKEN" | ./dist/mcp-hub token hash   # 手动核对哈希
 
 | 字段 | 类型 | 默认 | 校验 | 作用 / 使用建议 |
 |---|---|---|---|---|
-| `idle_timeout` | duration | `10m` | ≥ 0（0 不回收） | stdio 进程/上游实例空闲回收时间（`busy == 0` 后计时）；上游 `keep_alive: true` 例外；可被 `upstreams[].idle_timeout` 覆盖 |
-| `startup_timeout` | duration | `30s` | > 0 | 默认上游启动 + 初始化 + 首次工具发现超时；可被 `upstreams[].startup_timeout` 覆盖 |
-| `shutdown_grace_period` | duration | `5s` | > 0 | 关闭时：关 stdin → 等自然退出；POSIX 再 SIGTERM→宽限→SIGKILL 并等待进程组消失；Windows 宽限后 `TerminateJobObject` |
+| `idle_timeout` | duration | `10m` | ≥ 0（0 不回收） | stdio 进程/上游实例空闲回收时间（`busy == 0` 后计时）；上游 `keep_alive: true` 例外；可被 `upstreams[].idle_timeout` 覆盖；热重载即时生效 |
+| `startup_timeout` | duration | `30s` | > 0 | **所有 transport** 的默认上游启动 + 初始化（Connect）超时；`tools/list` 由独立 `list_timeout` 约束；可被 `upstreams[].startup_timeout` 覆盖 |
+| `shutdown_grace_period` | duration | `5s` | > 0 | 关闭时：关 stdin → 等自然退出；POSIX 再 SIGTERM→宽限→SIGKILL 并等待进程组消失；Windows 宽限后 `TerminateJobObject`；热重载修改会重建相关 stdio 实例 |
 | `max_processes` | int | `50` | > 0 | 全局 stdio 进程数上限（含 `per_profile` 副本）；达上限驱逐最久未用的空闲实例，无空闲则新启动返回错误码 1006 |
 | `default_cwd` | string | `""` | 路径字符串 | 上游未配置 `cwd` 时的默认工作目录；空 = `$HOME`（Windows `USERPROFILE`），无 HOME 用进程当前目录 |
 | `env_whitelist` | []string | 平台默认（见下） | 每个变量名 `^[A-Za-z_][A-Za-z0-9_]*$`；省略=平台默认；显式 `[]`=不继承任何宿主机变量 | 允许从宿主机继承给 stdio 子进程的环境变量（默认不继承 `os.Environ()` 全部）。**不会**透传 `NODE_OPTIONS`、`HTTP_PROXY` 等 |
-| `max_stderr_bytes` | int | `65536` | > 0 | 每个子进程 stderr 环形缓冲字节上限（只用于内部诊断/截断日志，不转发给客户端） |
+| `max_stderr_bytes` | int | `65536` | > 0 | 每个子进程 stderr 环形缓冲字节上限（只用于内部诊断/截断日志，不转发给客户端）；热重载修改会重建相关 stdio 实例 |
 
 **平台默认 `env_whitelist`：**
 
@@ -190,6 +205,8 @@ printf '%s' "$TOKEN" | ./dist/mcp-hub token hash   # 手动核对哈希
 ---
 
 ## 7. `security` —— SSRF、HTTP 连接池与热重载策略
+
+> `security.ssrf.*` / `security.http.*` 会进入 HTTP/SSE 上游实例键：SIGHUP 热重载修改后，这些上游实例会用新策略重建（旧连接排空后关闭），后续请求立即使用新策略；stdio 上游不受影响。
 
 ### 7.1 `security.ssrf`
 
@@ -229,7 +246,7 @@ SSRF 地址策略（不可被配置关闭的始终封禁项与 `allow_private` �
 
 | 字段 | 类型 | 默认 | 校验 | 作用 / 说明 |
 |---|---|---|---|---|
-| `log.level` | string | `info` | `debug`\|`info`\|`warn`\|`error` | 主日志级别（覆盖 `--log-level`/`MCP_HUB_LOG_LEVEL` 之后）；SIGHUP 热重载动态生效 |
+| `log.level` | string | `info` | `debug`\|`info`\|`warn`\|`error` | 主日志级别；可被 `--log-level`/`MCP_HUB_LOG_LEVEL` 覆盖（CLI/env 优先）；SIGHUP 热重载动态生效 |
 | `log.format` | string | `json` | `json`\|`text` | 日志格式；修改后需重启生效 |
 | `log.max_field_bytes` | int | `512` | > 0 | 单字段字符串截断长度；修改后需重启生效 |
 | `metrics.enabled` | bool | `true` | bool | 是否暴露 `/metrics`（false → 404） |
@@ -285,9 +302,14 @@ SSRF 地址策略（不可被配置关闭的始终封禁项与 `allow_private` �
 
 ### 9.4 实例复用与进程池规则（跨上游影响）
 
-- **实例键** = SHA-256(transport + 规范化运行配置)：stdio 包含解析后的 command 绝对路径、args、cwd、最终 env（白名单+显式 env）哈希、isolation scope；HTTP/SSE 包含规范化 URL、headers 哈希、allow_private、scope。**不包含** Profile/Token、超时/并发/工具上限等策略字段。
+- **基础实例键** = SHA-256(transport + 规范化启动配置 + scope)：stdio 包含解析后的 command 绝对路径、args、cwd、最终 env（白名单+显式 env）哈希、`shutdown_grace_period`、`max_stderr_bytes`、scope；HTTP/SSE 包含规范化 URL、headers 哈希、allow_private、`security.ssrf`/`security.http` 策略摘要、scope。**不包含** Profile/Token、`call_timeout`、`critical` 及共享策略字段。
 - 启动配置完全相同的多个上游条目会复用同一实例/进程并合并工具订阅（各自按自己的 `name` 暴露工具）；`isolation: per_profile` 时按 Profile 复制实例。
-- 策略字段（`call_timeout`、`list_timeout`、`startup_timeout`、`max_concurrency`、`max_tools`、idle/keep_alive、`critical`）热重载原地更新，不重建进程；运行配置字段（命令/args/cwd/env/URL/headers/scope）变化会创建新实例并排空旧实例。
+- 为避免共享实例时策略互相覆盖：同一基础键下，若后续条目的**实例级策略**（`list_timeout`、`startup_timeout`、`idle_timeout`、`keep_alive`、`max_concurrency`、`max_tools`）与首个条目不同，会自动为它使用附加策略摘要的独立实例键；策略相同则继续共享。`call_timeout` 和 `critical` 始终由条目自身生效，不参与实例键。
+- 热重载语义：
+  - 条目级 `call_timeout`/`critical`、共享策略（单个条目或同策略条目）热重载原地更新，不重建进程；
+  - 启动配置变化（命令/args/cwd/env/URL/headers/scope）创建新实例并排空旧实例；
+  - HTTP/SSE 的 `security.ssrf`/`security.http` 或 stdio 的 `shutdown_grace_period`/`max_stderr_bytes` 变化会改变基础键，因此相关实例会重建（新策略/新参数由新实例使用，旧实例排空后停止）；
+  - `tools.max_schema_bytes`/`max_description_bytes`/`max_tools_per_upstream` 修改后，已缓存工具元数据在下次工具列表刷新或重连时按新限制重新发布。
 
 ---
 
@@ -299,17 +321,24 @@ SSRF 地址策略（不可被配置关闭的始终封禁项与 `allow_private` �
 
 | 配置项 | 热重载是否生效 | 说明 |
 |---|---|---|
-| `auth.*`、`profiles.*`（权限/折叠/限流）、`tools.*`、`process.*`、`security.*` | ✅ 立即生效（新请求） | 新请求入口读取新快照；在途请求使用进入时的旧快照完成 |
+| `auth.*`、`profiles.*`（权限/折叠/限流） | ✅ 立即生效（新请求） | 新请求入口读取新快照；Token/Profile 变更会按 auth 失效/排空规则处理旧版会话 |
+| `tools.validate_arguments`、`tools.list_ttl`、`tools.list_timeout`、`tools.search_default_limit`、`tools.search_max_limit`、`tools.max_call_result_bytes`、`tools.max_find_*`、`tools.always_load_vendor_meta` | ✅ 立即生效（新请求） | 入口/搜索/路由读取新快照；`find_tools` 的 `limit` schema 随 `search_*` 同步更新；既有 2026-07-28 下游会话可能按 `tools.list_ttl` 缓存旧 `tools/list` 结果，需缓存过期或重新拉取（新会话立即看到新 schema） |
+| `tools.max_schema_bytes`、`tools.max_description_bytes`、`tools.max_tools_per_upstream` | ⚠️ 下次工具列表刷新/重连生效 | 已发布到注册表的工具元数据不会立即重新裁剪；新列表/重连时按新限制发布 |
+| `process.idle_timeout`、`process.startup_timeout`、`process.max_processes` | ✅ 立即生效 | 实例策略原地更新/进程槽上限立即更新（`default_cwd`/`env_whitelist` 变化会使相关 stdio 实例键变化并重建） |
+| `process.shutdown_grace_period`、`process.max_stderr_bytes` | ✅ 新请求使用新实例（重建相关 stdio 实例） | 两者进入 stdio 基础实例键；旧实例排空后停止，后续启动的进程使用新参数 |
+| `security.ssrf.*`、`security.http.*` | ✅ 新请求使用新实例（重建 HTTP/SSE 实例） | 策略进入 HTTP/SSE 基础实例键；旧连接排空后关闭，后续请求按新安全/连接池策略建立连接 |
+| `security.reload.*` | ✅ 立即生效 | 用于后续 auth/上游变更的排空/取消行为 |
 | `observability.log.level` | ✅ 立即生效 | 主日志动态级别；SDK 日志跟随 writer 与 error/warn 级别 |
 | `observability.log.format` / `log.max_field_bytes` | ❌ 需重启 | logger handler 在启动时创建 |
 | `server.max_request_body_bytes` | ✅ 立即生效 | `dualHandler` 按当前快照执行读取上限 |
 | `server.max_concurrent_requests` | ✅ 立即生效 | 重建 POST 并发信号量（在用旧信号量的请求正常完成） |
 | `server.listen` | ❌ 需重启（`--listen` 覆盖保持） | 不重新监听端口 |
-| `server.session_timeout`、`server.read_timeout` 等 HTTP Server 启动参数 | ❌ 需重启 | 由 `http.Server`/SDK handler 创建时固化 |
-| `server.allowed_hosts`/`allowed_origins` | ✅ 新请求立即生效 | 中间件读取当前快照 |
-| `upstreams[]` 增删改 | ✅ 立即生效 | 删除/改键上游排空后停止；新增/复用按实例键管理 |
+| `server.mcp_path` | ✅ 新请求立即生效 | 路由每请求读取当前快照；修改后客户端需同步切换路径 |
+| `server.max_header_bytes`、`server.read_header_timeout`、`server.read_timeout`、`server.write_timeout`、`server.idle_timeout`、`server.shutdown_timeout`、`server.session_timeout` | ❌ 需重启 | 由 `http.Server`/SDK handler 创建时固化（`session_timeout` 仅在 auth 变更重建 handler 时随之更新） |
+| `server.allowed_hosts`/`allowed_origins`、`server.allow_remote` | ✅ 新请求立即生效 | 中间件读取当前快照；`allow_remote` 仅影响配置校验 |
+| `upstreams[]` 增删改 | ✅ 立即生效 | 删除/改键/策略冲突隔离上游排空后停止；新增/复用按实例键管理 |
 | `observability.metrics.enabled` / `require_auth` | ✅ 立即生效 | `/metrics` 请求时读取快照 |
-| `critical: true` 新增/切换 | ⚠️ 建议重启 | 预暖仅在 `serve` 启动时触发 |
+| `critical: true` 新增/切换 | ⚠️ 建议重启 | 预暖仅在 `serve` 启动时触发；`/readyz` 本身读取当前快照 |
 
 > Token 撤销/删除/修改、Profile 修改/删除会立即对下一请求生效；仅新增无关 Token/Profile 不会注销既有旧版会话（`authNeedsInvalidation`）。旧版 GET SSE 长流在 auth 变更后最多保留 `auth_drain_timeout` 并最终随连接关闭。
 

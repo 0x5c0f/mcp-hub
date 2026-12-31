@@ -7,10 +7,10 @@ version: 1
 
 server:
   listen: "127.0.0.1:8080"       # 实际绑定地址；CLI 覆盖：mcp-hub serve --listen 0.0.0.0:8080
-  mcp_path: "/mcp"
+  mcp_path: "/mcp"               # must start with /; no trailing /, whitespace, control chars, '?' '#' '%'
   allow_remote: false            # 仅是非回环监听的安全确认开关（不改变 listen）；非回环 listen 必须为 true，且需 auth + token
-  allowed_hosts: []              # derived from listen when empty; add public hostnames behind a proxy
-  allowed_origins: []            # browser Origin whitelist (same-origin always allowed)
+  allowed_hosts: []              # derived from listen when empty; exact hostnames/IPs only (no '*'); required explicit for 0.0.0.0
+  allowed_origins: []            # browser Origin whitelist (http(s)://host[:port]; same-origin always allowed)
   max_request_body_bytes: 1048576
   max_header_bytes: 65536
   max_concurrent_requests: 256
@@ -28,7 +28,7 @@ auth:
   #   2) set server.allow_remote: true and configure server.allowed_hosts
   #   3) enable auth, run `mcp-hub token generate --name laptop --profile default`,
   #      and paste the printed token_hash into auth.tokens below (disabled: false)
-  enabled: false
+  enabled: false                 # local loopback only; check-config warns while disabled; tokens below are ignored until enabled
   tokens:
     - name: laptop
       profile: default
@@ -65,7 +65,7 @@ tools:
 
 process:
   idle_timeout: 10m
-  startup_timeout: 30s
+  startup_timeout: 30s           # default startup/initialization timeout for ALL upstream transports
   shutdown_grace_period: 5s
   max_processes: 50
   default_cwd: ""                 # empty = $HOME (Windows: USERPROFILE)

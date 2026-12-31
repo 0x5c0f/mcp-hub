@@ -201,10 +201,14 @@ Stopping ──(在途排空+进程/连接终止完成)──▶ Stopped
 | `headersHash` | — | 展开后 headers 规范化排序哈希 |
 | `allowPrivate` | — | bool（影响 SSRF 策略，必须进入键） |
 | `scope` | `shared` 或 `profile:<name>`（仅 `isolation=per_profile`） | 同左 |
+| `securityPolicyHash` | — | `security.ssrf.*` + `security.http.*` 策略摘要（影响 HTTP 客户端/SSRF 策略） |
+| `processPolicyHash` | `shutdown_grace_period` + `max_stderr_bytes`（实际写入为 `grace`/`max_stderr` 字段） | — |
 
-- **不包含**：Profile（除非 `isolation=per_profile` 的 scope）、Token、上游 `name`（允许不同上游条目共享同一实例键）、超时/并发/折叠/权限等策略字段（这些是条目级策略，不改变启动配置；热重载修改它们不重建进程）。
-- 复用边界：两个上游条目实例键相同 → 共享同一 `Instance`（同一进程与 `ClientSession`、同一工具列表缓存）；各条目仍按自己的 `name` 暴露工具（前缀不同）并各自计入 `tools/list`。这满足任务书“相同启动配置的进程复用”且不错误共享不同安全上下文的进程（env/cwd/uid/scope 不同 → 键不同）。
-- 键中包含 `allowPrivate`/headers 摘要/env 摘要，保证凭据或安全策略不同不会复用同一实例。
+- **不包含**：Profile（除非 `isolation=per_profile` 的 scope）、Token、上游 `name`（允许不同上游条目共享同一实例键）、条目级 `call_timeout`/`critical`、折叠/权限等策略字段。
+- 复用边界：两个上游条目基础实例键相同 → 共享同一 `Instance`（同一进程与 `ClientSession`、同一工具列表缓存）；各条目仍按自己的 `name` 暴露工具（前缀不同）并各自计入 `tools/list`。这满足任务书“相同启动配置的进程复用”且不错误共享不同安全上下文的进程（env/cwd/uid/scope 不同 → 键不同）。
+- 键中包含 `allowPrivate`/headers 摘要/env 摘要/security 策略摘要，保证凭据或安全策略不同不会复用同一实例。
+- **实例级策略冲突隔离**：`list_timeout`、`startup_timeout`、`idle_timeout`、`keep_alive`、`max_concurrency`、`max_tools` 若在同一基础键的多个条目间不同，首个条目保留基础键，后续不同策略条目使用附加策略摘要的派生实例键（同策略条目仍共享），避免共享实例时后写覆盖先写。`call_timeout`/`critical` 始终由 `RuntimeEntry` 按条目读取，不需要进入实例键。
+- 热重载：`security.ssrf.*`/`security.http.*` 改变 HTTP/SSE 基础键；`process.shutdown_grace_period`/`max_stderr_bytes` 改变 stdio 基础键，因此这些修改会重建相关实例；共享策略字段单条目/同策略时可通过 `updatePolicy` 原地更新。
 
 ### 5.2 并发初始化去重
 
@@ -304,7 +308,8 @@ SIGHUP → 串行化 reload 锁（重复信号合并；重载过程中再收到 
  8. 后台对账（goroutine，受 shutdown 管理）：
     - 对每个新上游条目：解析池键；若池中已有同键实例 → 复用（refs 更新）；否则新建条目（uninitialized，懒加载）
     - 对旧条目：refs--；若 refs==0 且实例无新条目引用 → 从池移除，标记 Stopping，等待在途 busy 归零（上限 reload.upstream_drain_timeout 默认 30s，超时取消在途 ctx 后终止）→ 关闭进程/连接 → Stopped
-    - 实例键相同但条目策略变化（timeout/并发/keep_alive/critical）→ 原地更新条目运行时策略（不重建进程）
+    - 条目级 `call_timeout`/`critical` 及同策略共享字段变化 → 原地更新条目运行时策略（不重建进程）；
+      多个相同基础键条目出现不同实例级策略（list/startup/idle timeout、keep_alive、max_concurrency、max_tools）→ 后续条目使用附加策略摘要的派生键，独立实例；security.ssrf/security.http 或 process.shutdown_grace_period/max_stderr_bytes 变化 → 基础键变化，重建相关实例
  9. 记录 config_reload{result="ok"} + 日志（不含敏感值）
 ```
 
@@ -380,4 +385,4 @@ mcp-hub/
 | D12 | 2024-11-05 下游仅随 SDK best-effort；不提供对外 Legacy SSE 服务端；上游支持 Legacy SSE 适配器 | 规范 deprecated 注册表（HTTP+SSE 已废弃，SEP-2596）；任务书要求上游 Legacy SSE | 对外也提供 SSE 门面（已废弃且增加状态复杂度） |
 | D13 | 不使用 `EventStore`（断点续传）、不启用 ping keepalive、不配置上游 OAuth/代理/mTLS | SDK #580 内存风险；规范 2026-07-28 移除 Last-Event-ID 与 ping；任务书非目标最小化依赖 | 内存 EventStore（可被滥用耗尽内存） |
 | D14 | Linux 一等支持（systemd/POSIX 进程组）；Windows 通过 Job Object 支持 stdio 与 SCM 服务；macOS 未纳入验收门禁 | 需求增补：Windows 支持与系统服务安装 | 继续排除 Windows |
-| D15 | 配置变更并发初始化/重载串行化，实例键去除策略字段（超时等），保留运行态字段 | 任务书 §7.1；避免无谓进程重启 | 任何配置变化都重启进程（抖动） |
+| D15 | 配置变更并发初始化/重载串行化，基础实例键只含启动/安全上下文；同基础键条目实例级策略冲突时附加策略摘要派生键，保留单条目/同策略原地更新 | 任务书 §7.1；避免无谓进程重启，同时避免共享实例策略互相覆盖 | 任何配置变化都重启进程（抖动）；策略固定归属后写覆盖先写（错误共享） |

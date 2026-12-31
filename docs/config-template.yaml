@@ -11,7 +11,7 @@
 #   - 时长使用 Go duration（如 500ms、30s、10m、1h30m）
 #   - 字节数使用整数（如 1048576 = 1 MiB）
 #   - 省略的字段使用默认值；显式 [] 与省略不同（尤其 allow_upstreams/allow_tools）
-#   - 本模板可校验通过（auth.enabled: false 仅限回环；对外服务前务必启用鉴权）
+#   - 本模板可校验通过（auth.enabled: false 仅限回环，check-config 会给出未鉴权 warning；对外服务前务必启用鉴权）
 #   - 逐项说明见 docs/configuration-reference.md
 # ---------------------------------------------------------------------------
 
@@ -24,17 +24,20 @@ server:
   # 实际监听地址:端口（决定是否对外可达）。默认 127.0.0.1:8080（仅本机）；
   # 可用 --listen / MCP_HUB_LISTEN 覆盖。对外需改成 0.0.0.0:8080 或具体网卡 IP/主机名
   listen: "127.0.0.1:8080"
-  # MCP Streamable HTTP 入口路径（不能是 /、/healthz、/readyz、/metrics，且不能以 / 结尾）
+  # MCP Streamable HTTP 入口路径：必须以 / 开头、不能以 / 结尾，不能是 /、/healthz、/readyz、/metrics；
+  # 不能包含空白/控制字符、?、#、%（这些值会导致端点不可达）
   mcp_path: "/mcp"
   # 非回环监听的安全确认开关：它本身不改变监听地址，只作为校验闸门。
   # listen 为非回环地址时必须为 true，且同时要求 auth.enabled: true + 至少一个有效 Token；
   # listen 仍为回环地址时设为 true 不会让端口对外监听，check-config/serve 会给出 warning。
   allow_remote: false
-  # Host 头白名单（不带端口）；省略/[] 时按 listen 自动派生（回环: localhost/127.0.0.1/[::1]）。
+  # Host 头白名单（精确主机名/IP，不带端口；不支持通配符 '*'，不能用 scheme/path/空白）。
+  # 省略/[] 时按 listen 自动派生（回环: localhost/127.0.0.1/[::1]）；
   # listen 为 0.0.0.0/:: 时若留空会校验失败，必须显式填写实际访问 Host；
   # 反向代理或对外域名时必须显式加入，如 ["hub.example.com", "127.0.0.1"]
   allowed_hosts: []
-  # 浏览器 Origin 精确白名单（如 ["https://app.example.com"]）；同源请求始终允许；Origin: null 拒绝
+  # 浏览器 Origin 精确白名单（仅 http(s)://host[:port]，不带路径/查询/userinfo；如 ["https://app.example.com"]）；
+  # 同源请求始终允许；Origin: null 拒绝
   allowed_origins: []
   # 单次 HTTP 请求体上限（字节）；热重载即时生效；超限返回 HTTP 413
   max_request_body_bytes: 1048576
@@ -47,7 +50,7 @@ server:
   read_header_timeout: 10s
   # 读取请求超时
   read_timeout: 30s
-  # 写响应超时；0 表示不限制（SSE 长流必须为 0）
+  # 写响应超时；0 表示不限制（SSE 长流必须为 0；非 0 会产生 warning，可能截断长连接）
   write_timeout: 0s
   # HTTP keep-alive 空闲超时
   idle_timeout: 120s
@@ -60,7 +63,8 @@ server:
 # 2. auth —— Bearer Token 认证（Token 绑定 Profile）
 # ===========================================================================
 auth:
-  # 是否启用 Bearer Token 鉴权。默认 true；false 仅允许回环监听（本地免 Token）
+  # 是否启用 Bearer Token 鉴权。默认 true；false 仅允许回环监听（本地免 Token，check-config/启动会给出 warning）
+  # auth.enabled=false 时所有请求使用 profile "default"，配置的 auth.tokens（含 disabled=false）会被忽略
   # 对外暴露前必须改为 true，并配置至少一个未禁用 Token
   enabled: false
   # Token 条目列表；每项只保存 token_hash（sha256:<64位小写hex>），不保存明文。
@@ -130,9 +134,9 @@ tools:
   max_call_result_bytes: 4194304
   # find_tools 查询字符串最大字节数（超出截断）
   max_find_query_bytes: 2048
-  # find_tools 最多取用的关键词数量（防止超长查询放大 CPU）
+  # find_tools 查询中最多分析的关键词（token）数量（防止超长查询放大 CPU）
   max_find_keys: 64
-  # 工具描述/title 的最大字节数（UTF-8 安全截断）；过大的 annotations 丢弃
+  # 工具描述/title 的最大字节数（UTF-8 安全截断）；annotations 序列化后超过 max_description_bytes*4 则丢弃
   max_description_bytes: 8192
 
 # ===========================================================================
@@ -141,9 +145,11 @@ tools:
 process:
   # stdio 上游空闲回收时间（默认 10m）；0 不回收；上游 keep_alive: true 永不回收
   idle_timeout: 10m
-  # 默认上游启动+初始化超时（可被 upstreams[].startup_timeout 覆盖）
+  # 默认上游启动+初始化超时，适用于 stdio 与 HTTP/SSE 全部上游（tools/list 由其独立的 list_timeout 约束）；
+  # 可被 upstreams[].startup_timeout 覆盖
   startup_timeout: 30s
-  # 关闭 stdin 后等待自然退出的宽限期；之后 SIGTERM/SIGKILL（POSIX）或 Job 终止（Windows）
+  # 关闭 stdin 后等待自然退出的宽限期；之后 SIGTERM/SIGKILL（POSIX）或 Job 终止（Windows）。
+  # 修改会重建相关 stdio 实例（新进程生效，旧实例排空后停止）
   shutdown_grace_period: 5s
   # 全局 stdio 进程数量上限（含 isolation=per_profile 的副本）；满时驱逐最久空闲实例，无空闲返回 1006
   max_processes: 50
@@ -159,11 +165,13 @@ process:
   # env_whitelist:
   #   - PATH
   #   - HOME
-  # 每个上游 stderr 环形缓冲字节上限（只用于诊断，不转发客户端）
+  # 每个上游 stderr 环形缓冲字节上限（只用于诊断，不转发客户端；修改会重建相关 stdio 实例）
   max_stderr_bytes: 65536
 
 # ===========================================================================
 # 6. security —— SSRF、HTTP 连接池、热重载策略
+#    修改 ssrf.* / http.* 会在热重载时重建 HTTP/SSE 上游实例（旧连接排空后关闭），
+#    因此安全策略变更对后续调用立即生效；stdio 上游不受影响。
 # ===========================================================================
 security:
   ssrf:
@@ -211,6 +219,10 @@ observability:
 # 8. upstreams —— 上游 MCP Server 列表（三种 transport）
 # ===========================================================================
 upstreams:
+  # 说明：启动配置（transport/command/args/cwd/env/URL/headers/scope 等）相同的多个条目会共享
+  # 同一实例以复用进程/连接；若这些条目的实例级策略（list_timeout/startup_timeout/idle_timeout/
+  # keep_alive/max_concurrency/max_tools）不同，后出现的条目会自动使用带策略摘要的独立实例键，
+  # 不会互相覆盖策略。call_timeout 与 critical 始终是条目级配置。
   # -------------------------------------------------------------------------
   # 8.1 Streamable HTTP 上游（远程/本地 HTTP MCP 服务）
   # -------------------------------------------------------------------------

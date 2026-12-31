@@ -55,6 +55,9 @@ func computeInstanceKey(eff config.EffectiveUpstream, scope string, vals config.
 		HeadersHash  string   `json:"hdr,omitempty"`
 		AllowPrivate bool     `json:"ap,omitempty"`
 		Scope        string   `json:"scope"`
+		SecurityHash string   `json:"sec,omitempty"`
+		Grace        int64    `json:"grace,omitempty"`
+		MaxStderr    int      `json:"stderr,omitempty"`
 	}
 	ks := keyStruct{Transport: u.Transport, Scope: scope}
 	switch u.Transport {
@@ -63,15 +66,74 @@ func computeInstanceKey(eff config.EffectiveUpstream, scope string, vals config.
 		ks.Args = append([]string(nil), u.Args...)
 		ks.Cwd = resolveCWD(u.CWD, vals)
 		ks.EnvHash = hashEnv(eff.StdioEnv)
+		ks.Grace = int64(vals.ShutdownGracePeriod)
+		ks.MaxStderr = vals.MaxStderrBytes
 	case "streamable_http", "sse":
 		ks.URL = normalizeURLKey(u.URL)
 		ks.HeadersHash = hashMap(eff.Headers)
 		ks.AllowPrivate = u.AllowPrivate
+		ks.SecurityHash = securityPolicyKey(vals)
 	default:
 		ks.URL = u.URL
 	}
 	b, _ := json.Marshal(ks)
 	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// securityPolicyKey hashes the HTTP/SSE security and connection-pool policy.
+// Including it in the launch key makes security.* changes take effect on the
+// next reload by forcing those instances to be recreated with the new policy.
+func securityPolicyKey(vals config.Values) string {
+	type pol struct {
+		MaxRedirects          int   `json:"mr"`
+		DialTimeout           int64 `json:"dt"`
+		TLSHandshakeTimeout   int64 `json:"tt"`
+		MaxConnectionsPerHost int   `json:"mc"`
+		MaxIdleConnections    int   `json:"mi"`
+		IdleConnectionTimeout int64 `json:"it"`
+		ResponseHeaderTimeout int64 `json:"rh"`
+	}
+	b, _ := json.Marshal(pol{
+		MaxRedirects:          vals.MaxRedirects,
+		DialTimeout:           int64(vals.DialTimeout),
+		TLSHandshakeTimeout:   int64(vals.TLSHandshakeTimeout),
+		MaxConnectionsPerHost: vals.MaxConnectionsPerHost,
+		MaxIdleConnections:    vals.MaxIdleConnections,
+		IdleConnectionTimeout: int64(vals.IdleConnectionTimeout),
+		ResponseHeaderTimeout: int64(vals.ResponseHeaderTimeout),
+	})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// instancePolicyKey hashes per-upstream settings that affect the shared
+// Instance runtime (timeouts, concurrency semaphore, keep_alive, tool cap).
+// It is used only to avoid sharing an instance between two upstream entries
+// whose launch config matches but whose instance-level policies differ.
+func instancePolicyKey(eff config.EffectiveUpstream) string {
+	type pol struct {
+		ListTimeout    int64 `json:"lt"`
+		StartupTimeout int64 `json:"st"`
+		IdleTimeout    int64 `json:"it"`
+		KeepAlive      bool  `json:"ka"`
+		MaxConcurrency int   `json:"mc"`
+		MaxTools       int   `json:"mt"`
+	}
+	b, _ := json.Marshal(pol{
+		ListTimeout:    int64(eff.ListTimeout),
+		StartupTimeout: int64(eff.StartupTimeout),
+		IdleTimeout:    int64(eff.IdleTimeout),
+		KeepAlive:      eff.KeepAlive,
+		MaxConcurrency: eff.MaxConcurrency,
+		MaxTools:       eff.MaxTools,
+	})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func derivePolicyInstanceKey(baseKey, policyKey string) string {
+	sum := sha256.Sum256([]byte(baseKey + "|policy|" + policyKey))
 	return hex.EncodeToString(sum[:])
 }
 

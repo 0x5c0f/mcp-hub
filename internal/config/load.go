@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -236,7 +237,6 @@ func buildLoaded(c *Config) (*Loaded, error) {
 		"server.read_timeout":                    v.ReadTimeout,
 		"server.idle_timeout":                    v.IdleTimeout,
 		"server.shutdown_timeout":                v.ShutdownTimeout,
-		"process.idle_timeout":                   v.IdleTimeoutProc,
 		"process.startup_timeout":                v.StartupTimeout,
 		"process.shutdown_grace_period":          v.ShutdownGracePeriod,
 		"tools.list_ttl":                         v.ListTTL,
@@ -255,6 +255,11 @@ func buildLoaded(c *Config) (*Loaded, error) {
 	}
 	if v.WriteTimeout < 0 {
 		ps.addf("server.write_timeout: must be >= 0")
+	} else if v.WriteTimeout > 0 {
+		l.Warnings = append(l.Warnings, "server.write_timeout is > 0; long-lived SSE/stream responses may be cut off (set 0 for MCP streaming)")
+	}
+	if v.IdleTimeoutProc < 0 {
+		ps.addf("process.idle_timeout: must be >= 0")
 	}
 	if v.SessionTimeout < 0 {
 		ps.addf("server.session_timeout: must be >= 0")
@@ -331,6 +336,9 @@ func buildLoaded(c *Config) (*Loaded, error) {
 	if !strings.HasPrefix(v.MCPPath, "/") || len(v.MCPPath) > 1 && strings.HasSuffix(v.MCPPath, "/") {
 		ps.addf("server.mcp_path: must start with / and not end with /")
 	}
+	if strings.ContainsAny(v.MCPPath, "?#%") || strings.IndexFunc(v.MCPPath, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		ps.addf("server.mcp_path: must not contain whitespace, control characters, '?', '#' or '%%'")
+	}
 	switch v.MCPPath {
 	case "/", "/healthz", "/readyz", "/metrics":
 		ps.addf("server.mcp_path: conflicts with built-in path %q", v.MCPPath)
@@ -350,14 +358,19 @@ func buildLoaded(c *Config) (*Loaded, error) {
 			v.AllowedHosts = []string{host}
 		}
 	}
+	for _, h := range v.AllowedHosts {
+		if h == "" || strings.TrimSpace(h) != h || strings.ContainsAny(h, "* \t\r\n/\\?#") {
+			ps.addf("server.allowed_hosts: invalid host %q (exact hostname or IP required; wildcard '*' and scheme/path are not supported)", h)
+		}
+	}
 	for _, o := range v.AllowedOrigins {
 		if o == "null" || o == "" {
 			ps.addf("server.allowed_origins: invalid origin %q", o)
 			continue
 		}
 		u, err := url.Parse(o)
-		if err != nil || u.Scheme == "" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			ps.addf("server.allowed_origins: origin must be scheme://host[:port], got %q", o)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			ps.addf("server.allowed_origins: origin must be http(s)://host[:port], got %q", o)
 		}
 	}
 
@@ -388,12 +401,6 @@ func buildLoaded(c *Config) (*Loaded, error) {
 			if u.URL != "" || len(u.Headers) > 0 || u.AllowPrivate {
 				ps.addf("%s: url/headers/allow_private are not valid for stdio transport", idx)
 			}
-			if u.ListTimeout != nil && u.ListTimeout.Duration() <= 0 {
-				ps.addf("%s.list_timeout: must be > 0", idx)
-			}
-			if u.StartupTimeout != nil && u.StartupTimeout.Duration() <= 0 {
-				ps.addf("%s.startup_timeout: must be > 0", idx)
-			}
 			if u.IdleTimeout != nil && u.IdleTimeout.Duration() < 0 {
 				ps.addf("%s.idle_timeout: must be >= 0", idx)
 			}
@@ -408,6 +415,15 @@ func buildLoaded(c *Config) (*Loaded, error) {
 			}
 		default:
 			ps.addf("%s.transport: invalid value %q (stdio|streamable_http|sse)", idx, u.Transport)
+		}
+		if u.ListTimeout != nil && u.ListTimeout.Duration() <= 0 {
+			ps.addf("%s.list_timeout: must be > 0", idx)
+		}
+		if u.StartupTimeout != nil && u.StartupTimeout.Duration() <= 0 {
+			ps.addf("%s.startup_timeout: must be > 0", idx)
+		}
+		if u.Transport == "stdio" && u.KeepAlive && u.IdleTimeout != nil && u.IdleTimeout.Duration() > 0 {
+			l.Warnings = append(l.Warnings, fmt.Sprintf("%s.idle_timeout is ignored because keep_alive is true", idx))
 		}
 		if u.Isolation != "" && u.Isolation != "shared" && u.Isolation != "per_profile" {
 			ps.addf("%s.isolation: invalid value %q (shared|per_profile)", idx, u.Isolation)
@@ -529,6 +545,12 @@ func buildLoaded(c *Config) (*Loaded, error) {
 		if enabled == 0 {
 			l.Warnings = append(l.Warnings, "auth.enabled is true but no enabled token is configured; all requests will fail with 401")
 		}
+	} else {
+		w := "auth.enabled is false; requests are unauthenticated and use profile \"default\" (loopback-only)"
+		if len(c.Auth.Tokens) > 0 {
+			w += "; configured auth.tokens are ignored"
+		}
+		l.Warnings = append(l.Warnings, w)
 	}
 
 	// ---- resolve profiles ----

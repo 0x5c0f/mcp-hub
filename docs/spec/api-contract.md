@@ -99,7 +99,7 @@ Prometheus 文本格式；指标名与 label 约束见 `security.md` §6.2。额
     "properties": {
       "query": { "type": "string", "description": "Words describing what you want to do, or a tool name. Empty lists all visible tools." },
       "server": { "type": "string", "description": "Only tools from this server." },
-      "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5, "description": "Number of matches to return with full definition (Top-K)." },
+      "limit": { "type": "integer", "minimum": 1, "maximum": "<tools.search_max_limit，默认 50>", "default": "<tools.search_default_limit，默认 5>", "description": "Number of matches to return with full definition (Top-K)." },
       "cursor": { "type": "string", "description": "Opaque pagination cursor from a previous find_tools result." }
     }
   },
@@ -119,7 +119,7 @@ Prometheus 文本格式；指标名与 label 约束见 `security.md` §6.2。额
 行为：
 
 - 可见集：当前 Profile 的可见工具（折叠只影响 `tools/list` 暴露，不影响 `find_tools` 的搜索范围；`find_tools` 可搜索全部可见工具，含 always_load 工具）。
-- `query` 去空白后为空：按暴露名字典序返回全部可见工具，`limit` 同样生效（默认 `search_default_limit=5`，调用方可通过 `limit` 增大到 `search_max_limit=50`），`cursor` 分页。
+- `query` 去空白后为空：按暴露名字典序返回全部可见工具，`limit` 同样生效（默认 `tools.search_default_limit=5`，调用方可通过 `limit` 增大到 `tools.search_max_limit=50`；`find_tools` 输入 schema 的 `default`/`maximum` 会随配置和热重载动态更新），`cursor` 分页。
 - 非空 `query`：搜索评分（见 4.3）取命中；返回前 `limit` 个完整定义，`total` 为命中总数，`nextCursor` 为下一页 opaque token（base64url 编码的 `{q_hash, server, offset, gen}`，`gen` 为工具视图版本，版本失效时返回 `-32602 invalid cursor`，提示客户端重新搜索）。空字符串 cursor 视为有效起始（规范要求不得把空字符串当结束）。
 - 每条 `tools[]`：
 

@@ -269,3 +269,100 @@ func TestListenNonLoopbackRequiresGate(t *testing.T) {
 		t.Fatalf("expected valid remote config: %v", err)
 	}
 }
+
+func parseErrContains(t *testing.T, cfg, want string) {
+	t.Helper()
+	_, err := Parse([]byte(cfg))
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("expected error containing %q, got %v", want, err)
+	}
+}
+
+func TestProcessIdleTimeoutZeroAllowed(t *testing.T) {
+	l, err := Parse([]byte("version: 1\nprocess:\n  idle_timeout: 0s\n"))
+	if err != nil {
+		t.Fatalf("idle_timeout 0 should be allowed: %v", err)
+	}
+	if l.Vals.IdleTimeoutProc != 0 {
+		t.Fatalf("idle_timeout = %v, want 0", l.Vals.IdleTimeoutProc)
+	}
+	parseErrContains(t, "version: 1\nprocess:\n  idle_timeout: -1s\n", "process.idle_timeout")
+}
+
+func TestUpstreamTimeoutValidationAllTransports(t *testing.T) {
+	cases := []struct {
+		name string
+		up   string
+	}{
+		{"http list_timeout", "  - name: a\n    transport: streamable_http\n    url: http://example.com/mcp\n    list_timeout: 0s\n"},
+		{"http startup_timeout", "  - name: a\n    transport: streamable_http\n    url: http://example.com/mcp\n    startup_timeout: -1s\n"},
+		{"sse list_timeout", "  - name: a\n    transport: sse\n    url: http://example.com/sse\n    list_timeout: -1s\n"},
+		{"sse startup_timeout", "  - name: a\n    transport: sse\n    url: http://example.com/sse\n    startup_timeout: 0s\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parseErrContains(t, "version: 1\nupstreams:\n"+tc.up, "must be > 0")
+		})
+	}
+	if _, err := Parse([]byte("version: 1\nupstreams:\n  - name: a\n    transport: streamable_http\n    url: http://example.com/mcp\n    list_timeout: 1s\n    startup_timeout: 2s\n")); err != nil {
+		t.Fatalf("valid HTTP timeouts rejected: %v", err)
+	}
+}
+
+func TestMCPPathRejectsUnreachableCharacters(t *testing.T) {
+	for _, p := range []string{"/mcp?x=1", "/mcp#frag", "/mcp path", "/mcp%20x"} {
+		parseErrContains(t, "version: 1\nserver:\n  mcp_path: "+strconvQuote(p)+"\n", "server.mcp_path")
+	}
+}
+
+func strconvQuote(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+}
+
+func TestAllowedHostsAndOriginsValidation(t *testing.T) {
+	for _, h := range []string{"*", "*.example.com", "", "bad host", "http://x"} {
+		parseErrContains(t, "version: 1\nserver:\n  allowed_hosts: ["+strconvQuote(h)+"]\n", "server.allowed_hosts")
+	}
+	for _, o := range []string{"ftp://app.example.com", "https://user@example.com", "https://app.example.com/path", "null"} {
+		parseErrContains(t, "version: 1\nserver:\n  allowed_origins: ["+strconvQuote(o)+"]\n", "server.allowed_origins")
+	}
+	good := "version: 1\nserver:\n  allowed_hosts: [\"hub.example.com\", \"127.0.0.1\", \"[::1]\"]\n  allowed_origins: [\"https://app.example.com\", \"http://localhost:3000\"]\nauth:\n  enabled: false\n"
+	if _, err := Parse([]byte(good)); err != nil {
+		t.Fatalf("valid hosts/origins rejected: %v", err)
+	}
+}
+
+func TestConfigWarnings(t *testing.T) {
+	hasWarning := func(l *Loaded, sub string) bool {
+		for _, w := range l.Warnings {
+			if strings.Contains(w, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	// write_timeout > 0 may cut SSE streams
+	l, err := Parse([]byte("version: 1\nserver:\n  write_timeout: 30s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasWarning(l, "write_timeout") {
+		t.Fatalf("expected write_timeout warning, got %v", l.Warnings)
+	}
+	// auth disabled warning and ignored tokens message
+	l, err = Parse([]byte("version: 1\nauth:\n  enabled: false\n  tokens:\n    - name: t\n      profile: default\n      token_hash: \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasWarning(l, "auth.enabled is false") || !hasWarning(l, "ignored") {
+		t.Fatalf("expected auth-disabled warnings, got %v", l.Warnings)
+	}
+	// keep_alive makes explicit idle_timeout ineffective
+	l, err = Parse([]byte("version: 1\nupstreams:\n  - name: a\n    transport: stdio\n    command: /bin/true\n    keep_alive: true\n    idle_timeout: 10m\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasWarning(l, "idle_timeout is ignored") {
+		t.Fatalf("expected keep_alive warning, got %v", l.Warnings)
+	}
+}

@@ -170,7 +170,7 @@ upstreams:
 ```
 
 - 默认只传递白名单环境变量（`PATH`/`HOME`/`LANG`/`LC_ALL`/`TZ`/`TMPDIR`/`TERM`/`USER`/`LOGNAME`）；需要额外继承时用 `env_allow` 逐项列出，或直接写 `env`。
-- 相同启动配置（命令绝对路径、参数、cwd、最终 env 哈希、isolation scope）的实例会复用同一子进程；`idle_timeout` 后回收（`keep_alive: true` 不回收）；`process.max_processes` 达上限时驱逐最久空闲实例。
+- 相同启动配置（命令绝对路径、参数、cwd、最终 env 哈希、isolation scope；HTTP/SSE 还含 URL/headers/security 策略摘要）的实例会复用同一子进程/连接；若相同启动配置条目的实例级策略（`list_timeout`/`startup_timeout`/`idle_timeout`/`keep_alive`/`max_concurrency`/`max_tools`）不同，会自动使用带策略摘要的独立实例键避免互相覆盖；`idle_timeout` 后回收（`keep_alive: true` 不回收）；`process.max_processes` 达上限时驱逐最久空闲实例。
 - 子进程以独立进程组运行，关闭时先关 stdin，宽限期（`process.shutdown_grace_period`）后 SIGTERM，再宽限后 SIGKILL。
 
 ### Streamable HTTP
@@ -282,7 +282,7 @@ profiles:
   - `always_load` 命中（或开启 `tools.always_load_vendor_meta: true` 时上游 `_meta` 中 `anthropic/alwaysLoad`/`antigravity/alwaysLoad` 为 true）的工具始终直接暴露、不参与折叠计数；该 `_meta` 是厂商私有扩展，非 MCP 标准，默认关闭。
   - 其余 `eligible` 数量 **大于** 阈值（默认 10）且 `collapse.enabled` 为 true 时折叠：`tools/list` 只暴露 `find_tools`、`call_tool` 以及 always_load 工具。
 - 折叠开启时，直接 `tools/call` 被折叠工具返回 `-32602 unknown tool`（必须通过 `call_tool`）；`call_tool` 仍做完整权限复核与参数校验，不是权限绕过。
-- `find_tools` 参数：`query`、`server`、`limit`（默认 5，最大 50）、`cursor`；返回 `structuredContent`（同时作为 JSON 文本 `content`）：`{tools:[{name,server,tool,description,inputSchema,outputSchema?,annotations?,always_load?}], total, nextCursor?, suggestions?}`。模糊匹配只给 `suggestions` 候选，绝不自动选择或修正参数执行。
+- `find_tools` 参数：`query`、`server`、`limit`（默认 `tools.search_default_limit`=5，最大 `tools.search_max_limit`=50，工具 schema 随配置动态更新）、`cursor`；返回 `structuredContent`（同时作为 JSON 文本 `content`）：`{tools:[{name,server,tool,description,inputSchema,outputSchema?,annotations?,always_load?}], total, nextCursor?, suggestions?}`。模糊匹配只给 `suggestions` 候选，绝不自动选择或修正参数执行。
 - `call_tool` 参数：规范形态 `{server, tool, arguments}`，兼容 `{name, arguments}`（二者不可混用）。目标工具不存在/未授权返回 `isError: true` 文本 `tool not found or not permitted`；内部执行失败映射固定英文文本（见 `docs/spec/error-codes.md`）。
 
 ## 部署
@@ -294,6 +294,7 @@ profiles:
 ```sh
 useradd --system --home-dir /var/lib/mcp-hub --shell /usr/sbin/nologin mcp-hub
 install -d -o mcp-hub -g mcp-hub /etc/mcp-hub /var/lib/mcp-hub
+# 示例配置默认仅回环监听、auth.enabled=false（本机免 Token）；对外部署请按注释同时启用 auth/listen/allow_remote/allowed_hosts
 install -m 0640 -o root -g mcp-hub examples/config.yaml /etc/mcp-hub/config.yaml
 install -m 0755 dist/mcp-hub /usr/local/bin/mcp-hub
 cp deploy/mcp-hub.service /etc/systemd/system/
@@ -366,7 +367,7 @@ TLS 终止/反向代理场景：
 | 进度通知（`notifications/progress`）与上游日志转发 | ❌ 不支持 | 不透传 `progressToken`；客户端 `_meta` 的 `traceparent` 等也不转发（首版限制） |
 | 上游 OAuth 登录、HTTP 代理、mTLS 客户端证书 | ❌ 不支持 | 上游凭据使用静态 `headers`/`env` 引用 |
 | 对外 Legacy HTTP+SSE 服务端 / GUI / 管理 HTTP API / LLM 路由 / 计费 / 客户端配置改写 | ❌ 不支持 | 明确非目标 |
-| 配置热重载 | ✅ Linux SIGHUP | 不可变快照原子替换；`server.listen`、`max_request_body_bytes` 下调/上调、`session_timeout`、Prometheus 开关类传输层启动参数修改需重启才完全生效；Windows 需重启服务 |
+| 配置热重载 | ✅ Linux SIGHUP | 不可变快照原子替换；`auth.*`、`profiles.*`、`tools.*`、`process.*`、`security.*`、`server.max_request_body_bytes`、`server.allowed_hosts`/`allowed_origins`、`observability.metrics.*` 等按 §10 语义生效；`server.listen`、`server.max_header_bytes`/`read_timeout` 等 HTTP Server 启动参数、`server.session_timeout`、`observability.log.format`/`max_field_bytes` 及 critical 预暖需重启；Security/进程级等待参数变更会重建相关上游实例；Windows 需重启服务 |
 | Windows | ✅ 支持（Windows 10+） | 交叉构建 `dist/mcp-hub-windows-amd64.exe`（及 arm64）；stdio 上游使用 Job Object 清理进程树；支持 `service install/uninstall` 安装为 SCM 系统服务；无 SIGHUP 热重载 |
 | 系统服务安装 | ✅ Linux systemd / Windows SCM | `mcp-hub service install|uninstall`（详见部署文档）；macOS 暂不支持 |
 
