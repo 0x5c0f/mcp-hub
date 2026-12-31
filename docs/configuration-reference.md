@@ -1,6 +1,6 @@
 # mcp-hub 完整配置参考与全额模板说明
 
-对应版本：`0.2.0`
+对应版本：`0.2.1`
 适用文件：`mcp-hub.yaml`（默认路径 `./mcp-hub.yaml`；可用 `--config` / `MCP_HUB_CONFIG` 指定）
 配套文件：
 - **全额 YAML 模板（可直接 `check-config`）**：[`docs/config-template.yaml`](config-template.yaml)
