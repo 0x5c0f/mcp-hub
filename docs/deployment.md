@@ -34,6 +34,12 @@ journalctl -u mcp-hub -f
 ```
 
 - 配置改动后：`mcp-hub check-config --config /etc/mcp-hub/config.yaml && systemctl reload mcp-hub`（发送 SIGHUP，热重载）。
+- **Linux systemd 下的 Node/npx PATH**：systemd 默认 `PATH` 通常为 `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`，不包含 fnm/nvm/用户级 Node 目录；若 `command` 写成 `npx` 裸命令或绝对路径脚本的 shebang 为 `#!/usr/bin/env node`，服务启动时会找不到 `node`（典型报错 `exec: "npx": executable file not found in $PATH` 或 `env: 'node': No such file or directory`）。自 `v0.2.1-rc.4` 起，`command` 为路径形式（如 `/opt/node/bin/npx`）时 mcp-hub 会自动把其所在目录追加到子进程 `PATH` 末尾；使用裸命令 `npx` 或旧版本时，请在对应 stdio 上游显式配置：
+  ```yaml
+  env:
+    PATH: "/opt/node/bin:${ENV:PATH}"
+  ```
+  或把 Node 安装目录加入 systemd unit 的 `Environment=PATH=...`（或系统 `/etc/environment`）后 `systemctl daemon-reload && systemctl restart mcp-hub`。同时确保服务用户对 Node/包缓存目录有读/写权限。
 - 停止：`systemctl stop mcp-hub`（SIGTERM，优雅停机）。
 - 服务模板已包含 `NoNewPrivileges`、`PrivateTmp`、`ProtectSystem=strict` 等加固项；如 stdio 上游需要写更多目录，按需调整 `ReadWritePaths`。`ProtectHome=read-only` 下 `npx` 无法写 `~/.npm`，此时为上游显式配置可写的 `npm_config_cache`（如 `/var/lib/mcp-hub/npm-cache`）并加入 `ReadWritePaths`。
 
@@ -81,7 +87,9 @@ mcp-hub-windows-amd64.exe service uninstall --name mcp-hub
 
 - 服务模式下日志写入 `--log-file`（默认配置文件同目录 `mcp-hub.log`）；Windows 没有 `SIGHUP`，配置修改后重启服务：`sc stop mcp-hub && sc start mcp-hub`（或卸载/重装）。
 - `stdio` 上游（如 `command: C:\tools\nodejs\npx.cmd`, `args: ["-y", "@modelcontextprotocol/server-filesystem", "C:\data"]`）通过 Windows Job Object 管理子进程树；`.cmd/.bat` 自动经 `cmd.exe /d /s /c` 启动，服务停止时 `TerminateJobObject` 清理所有子进程（实测停止服务后 mcp-hub/ cmd / npx / node 进程全部退出）。配置 `cwd`/`args` 使用 Windows 路径与盘符。
-- **Windows 服务下的 Node/npx PATH（重要）**：SCM 服务以 `LocalSystem` 或其他服务账户运行时，其 `PATH` 通常不包含用户级 Node.js 安装目录（例如 `C:\tools\nodejs`）。`npx.cmd`/npm 生成的 `.bin` 包装脚本会回退执行 `node`，若 `PATH` 中找不到 `node`，上游进程会立即以 `exit status 1` 退出（常见 stderr：`'"node"' 不是内部或外部命令`）。请为每个使用 `npx.cmd` 的 stdio 上游显式补齐 `PATH`（保留服务原 PATH）：
+- **Windows 服务下的 Node/npx PATH（重要）**：SCM 服务以 `LocalSystem` 或其他服务账户运行时，其 `PATH` 通常不包含用户级 Node.js 安装目录（例如 `C:\tools\nodejs`）。`npx.cmd`/npm 生成的 `.bin` 包装脚本会回退执行 `node`，若 `PATH` 中找不到 `node`，上游进程会立即以 `exit status 1` 退出（常见 stderr：`'"node"' 不是内部或外部命令`）。
+  - 自 `v0.2.1-rc.4` 起：当 `command` 写成路径（如 `C:\tools\nodejs\npx.cmd` 或 `/opt/node/bin/npx`）时，mcp-hub 会自动把 `command` 所在目录**追加**到子进程 `PATH` 末尾（保留显式 `env.PATH` 顺序；已存在则不重复），因此同目录的 `node` 可被脚本/shim 找到。
+  - 仍建议在服务场景显式补齐 `PATH`（兼容旧版本且语义更清晰）：
   ```yaml
   upstreams:
     - name: playwright
@@ -91,7 +99,8 @@ mcp-hub-windows-amd64.exe service uninstall --name mcp-hub
       env:
         PATH: "C:\\tools\\nodejs;${ENV:PATH}"
   ```
-  或将 Node 安装目录加入系统环境变量 `PATH` 后重启 `mcp-hub` 服务。该问题只影响 stdio 上游；远程 `streamable_http` 上游（如 Context7）不依赖本地 Node，仍可正常调用。
+  - 若 `command` 只写裸命令名（如 `npx`），请把 Node 目录加入服务/系统 `PATH`（或改用 `command` 绝对路径 + 上面的 `env.PATH` 写法）后重启服务。
+  - 该问题只影响 stdio 上游；远程 `streamable_http` 上游（如 Context7）不依赖本地 Node，仍可正常调用。
 - 环境变量白名单：Windows 默认继承 `Path`/`SystemRoot`/`ComSpec`/`PATHEXT`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`ProgramFiles`/`TEMP` 等（大小写不敏感）；如需其他变量用上游 `env_allow` 或 `env`。
 
 ## 4. Linux service 命令

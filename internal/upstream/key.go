@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -147,7 +148,16 @@ func resolveCommand(cmd string, env map[string]string) string {
 		}
 		return cmd
 	}
-	return lookPathInEnv(cmd, env["PATH"])
+	pathVal := env["PATH"]
+	if _, ok := env["PATH"]; !ok && runtime.GOOS == "windows" {
+		for k, v := range env {
+			if strings.EqualFold(k, "PATH") {
+				pathVal = v
+				break
+			}
+		}
+	}
+	return lookPathInEnv(cmd, pathVal)
 }
 
 func resolveCWD(cwd string, vals config.Values) string {

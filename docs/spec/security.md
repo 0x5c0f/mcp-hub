@@ -165,6 +165,7 @@ Token (name, token_hash, profile, disabled)
   `PATH`、`HOME`、`LANG`、`LC_ALL`、`TZ`、`TMPDIR`、`TERM`、`USER`、`LOGNAME`。
 - `npx` 场景：`PATH`/`HOME` 足以让 npm/npx 找到命令与缓存；如需自定义缓存，在 `env` 中显式配置 `npm_config_cache`。不传递 `NODE_OPTIONS`、`HTTP_PROXY`、`HTTPS_PROXY` 等变量。
 - 上游 `env` 显式键值覆盖白名单同名变量；上游 `env_allow` 可额外继承宿主机指定变量名（逐个显式列出，不允许通配）。
+- 若 `command` 为路径形式（包含 `/` 或 `\`），mcp-hub 会把该命令所在目录追加到子进程 `PATH` 末尾（若尚未存在）：目的是让 `npx`/`.cmd` shim 能找到同目录的 `node` 等解释器，兼容 systemd/Windows 服务精简 PATH；不覆盖显式 `env.PATH` 的先后顺序，也不对其他环境变量做扩权。
 - 敏感值引用：`${ENV:NAME}`（从 mcp-hub 进程环境读取）与 `${FILE:path}`（读取普通文件，最大 64 KiB，去掉单个末尾换行，拒绝 NUL 字节）。仅允许出现在 `upstreams[].env` 与 `upstreams[].headers` 的值中；解析失败导致配置校验失败；解析结果只存在于内存快照，不写日志/指标；展开值不做二次展开。
 - 进程启动时 `cmd.Dir` 使用上游 `cwd`，默认 `process.default_cwd`，若为空则使用 `$HOME`（无 HOME 时用 mcp-hub 当前目录）。
 - 实例复用键包含解析后的最终 env 的 SHA-256 摘要（不是明文）、command 绝对路径、args、cwd、uid/gid/隔离参数等，确保不同安全上下文不会错误共享进程。

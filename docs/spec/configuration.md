@@ -155,7 +155,7 @@
 | `command` | string | 必填 | 可执行命令（解析为绝对路径后进入实例键；找不到时上游标记 Failed） |
 | `args` | []string | `[]` | 参数（保序） |
 | `cwd` | string | 继承 `process.default_cwd` | 工作目录（规范化 realpath 后进入实例键） |
-| `env` | map[string]string | `{}` | 显式环境变量；值支持 `${ENV:NAME}`、`${FILE:path}` 引用 |
+| `env` | map[string]string | `{}` | 显式环境变量；值支持 `${ENV:NAME}`、`${FILE:path}` 引用；路径形式 `command` 所在目录会自动追加到子进程 `PATH` 末尾（已存在不重复） |
 | `env_allow` | []string | `[]` | 额外继承的宿主机环境变量名（每个显式列出） |
 | `idle_timeout` | duration | 继承 `process.idle_timeout` | 该上游空闲回收时间 |
 | `keep_alive` | bool | `false` | `true` 时不做空闲回收（直到网关停止/热重载删除） |

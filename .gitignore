@@ -1,4 +1,5 @@
 /dist/
+/mcp-hub.yaml
 /artifacts/*.log
 /artifacts/windows-test/
 *.test

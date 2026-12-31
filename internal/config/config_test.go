@@ -366,3 +366,57 @@ func TestConfigWarnings(t *testing.T) {
 		t.Fatalf("expected keep_alive warning, got %v", l.Warnings)
 	}
 }
+
+func TestStdioCommandDirAppendedToChildPath(t *testing.T) {
+	binDir := filepath.Join(t.TempDir(), "nodejs", "bin")
+	cmd := filepath.Join(binDir, "npx")
+	cfg := func(extra string) string {
+		return "version: 1\n" + extra + "upstreams:\n  - name: a\n    transport: stdio\n    command: " + strconvQuote(cmd) + "\n"
+	}
+
+	l, err := Parse([]byte(cfg("process:\n  env_whitelist: []\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Upstreams()[0].StdioEnv["PATH"]; got != binDir {
+		t.Fatalf("PATH=%q, want %q", got, binDir)
+	}
+
+	// Explicit PATH order is preserved; command dir is appended.
+	sep := string(os.PathListSeparator)
+	l, err = Parse([]byte(cfg("process:\n  env_whitelist: []\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l
+	explicit := "/usr/bin" + sep + "/bin"
+	yaml := "version: 1\nprocess:\n  env_whitelist: []\nupstreams:\n  - name: a\n    transport: stdio\n    command: " + strconvQuote(cmd) + "\n    env:\n      PATH: " + strconvQuote(explicit) + "\n"
+	l, err = Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := l.Upstreams()[0].StdioEnv["PATH"], explicit+sep+binDir; got != want {
+		t.Fatalf("PATH=%q, want %q", got, want)
+	}
+
+	// Already-present command dir is not duplicated.
+	already := binDir + sep + explicit
+	yaml = strings.Replace(yaml, strconvQuote(explicit), strconvQuote(already), 1)
+	l, err = Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Upstreams()[0].StdioEnv["PATH"]; got != already {
+		t.Fatalf("PATH=%q, want %q", got, already)
+	}
+
+	// Bare command names are resolved via PATH; do not synthesize PATH.
+	bare := "version: 1\nprocess:\n  env_whitelist: []\nupstreams:\n  - name: a\n    transport: stdio\n    command: npx\n"
+	l, err = Parse([]byte(bare))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.Upstreams()[0].StdioEnv["PATH"]; ok {
+		t.Fatalf("bare command should not synthesize PATH: %v", l.Upstreams()[0].StdioEnv)
+	}
+}

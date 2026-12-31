@@ -105,19 +105,23 @@ mcp-hub version
 - 退出码：`0` 成功；`1` 运行时错误；`2` 配置/用法错误。
 - 信号：Linux `SIGHUP` 热重载、`SIGTERM`/`SIGINT` 优雅关闭（第二次终止信号强制退出）；Windows 控制台 `Ctrl+C` 优雅关闭，热重载需重启服务。
 
-## 默认配置（仅 Context7，开箱即用）
+## 快速开始（Context7 示例）
 
-项目根目录的 [`mcp-hub.yaml`](mcp-hub.yaml) 是 CLI 默认查找的配置文件（`./mcp-hub.yaml`），已预置 **Context7** 远程上游（`https://mcp.context7.com/mcp`，Streamable HTTP）：
+> 仓库**不再提交根目录 `mcp-hub.yaml`**：它是运行时配置（默认查找路径 `./mcp-hub.yaml`），已加入 `.gitignore`。首次使用请用 `init` 生成或从示例复制：
 
 ```sh
-./dist/mcp-hub check-config
-./dist/mcp-hub serve        # 无需 --config，自动读取 ./mcp-hub.yaml
+./dist/mcp-hub init --output ./mcp-hub.yaml   # 生成含 Context7 示例的完整模板
+# 或：cp examples/config.yaml ./mcp-hub.yaml  # 精简示例（本地 stdio/HTTP 上游）
+./dist/mcp-hub check-config --config ./mcp-hub.yaml
+./dist/mcp-hub serve --config ./mcp-hub.yaml      # 省略 --config 时默认读取 ./mcp-hub.yaml
 ```
 
-- 默认监听 `127.0.0.1:8080`，MCP 端点 `http://127.0.0.1:8080/mcp`；因仅回环监听，默认配置中 `auth.enabled: false`（仅限本机使用；对外暴露前务必按注释启用鉴权与 Token）。
+`docs/config-template.yaml` / `init` 模板预置 **Context7** 远程上游（`https://mcp.context7.com/mcp`，Streamable HTTP）：
+
+- 默认监听 `127.0.0.1:8080`，MCP 端点 `http://127.0.0.1:8080/mcp`；模板默认 `auth.enabled: false`（仅限本机使用；对外暴露前务必按注释启用鉴权与 Token）。
 - 启动后首次 `tools/list` 会懒加载 Context7 上游，暴露 `context7__query-docs` 与 `context7__resolve-library-id` 两个工具。
-- 可选 API Key：`export CONTEXT7_API_KEY=...` 后取消 `mcp-hub.yaml` 中 `CONTEXT7_API_KEY: "${ENV:CONTEXT7_API_KEY}"` 注释以提高速率限制。
-- 若本机 DNS 使用 fake-IP/TUN 代理（公网域名解析到 `198.18.0.0/15`），配置中已设 `allow_private: true`；直连公网环境可改为 `false`。
+- 可选 API Key：`export CONTEXT7_API_KEY=...` 后取消本地 `mcp-hub.yaml` 中 `CONTEXT7_API_KEY: "${ENV:CONTEXT7_API_KEY}"` 注释以提高速率限制。
+- 若本机 DNS 使用 fake-IP/TUN 代理（公网域名解析到 `198.18.0.0/15`），模板中已设 `allow_private: true`；直连公网环境可改为 `false`。
 - 修改配置后 `kill -HUP $(pidof mcp-hub)` 热重载。
 
 ## 配置方式
@@ -125,7 +129,7 @@ mcp-hub version
 - **完整配置参考（推荐查验）**：[`docs/configuration-reference.md`](docs/configuration-reference.md) — 逐项解释每个可配置项的类型、默认值、校验规则、作用、热重载行为与示例
 - **全额 YAML 模板（所有字段，可直接 `check-config`）**：[`docs/config-template.yaml`](docs/config-template.yaml)
 - 设计期 Schema 说明：[`docs/spec/configuration.md`](docs/spec/configuration.md)
-- 可直接运行的精简示例：[`examples/config.yaml`](examples/config.yaml)、[`mcp-hub.yaml`](mcp-hub.yaml)
+- 可直接运行的精简示例：[`examples/config.yaml`](examples/config.yaml)（复制为本地 `./mcp-hub.yaml` 后使用；仓库不跟踪 `mcp-hub.yaml`）
 
 最小流程：
 
@@ -135,7 +139,7 @@ mcp-hub token generate --name laptop --profile default
 #   token: mcphub_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 #   token_hash: "sha256:...."
 
-# 2. 写入配置（version: 1；auth.enabled 默认 true）
+# 2. 生成并编辑本地配置（mcp-hub init --output ./mcp-hub.yaml，或复制 config-template/示例）
 # 3. 校验并启动
 mcp-hub check-config --config ./mcp-hub.yaml
 mcp-hub serve --config ./mcp-hub.yaml

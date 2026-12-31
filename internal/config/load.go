@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -614,6 +615,7 @@ func buildLoaded(c *Config) (*Loaded, error) {
 				}
 				child[k] = val
 			}
+			ensureCommandDirInPath(child, u.Command)
 			l.resolvedEnvs[u] = child
 		}
 		if u.Transport == "streamable_http" || u.Transport == "sse" {
@@ -705,6 +707,56 @@ func isValidUTF8(s string) bool {
 }
 
 // resolveRefs expands ${ENV:NAME} and ${FILE:path}; unknown/malformed references fail.
+// ensureCommandDirInPath appends the configured command's directory to the
+// child PATH when command is given as a path (absolute or containing a
+// separator). This lets script launchers like npx/npx.cmd find their sibling
+// node/python runtime even when mcp-hub runs under a service manager with a
+// minimal PATH (Windows SCM LocalSystem / systemd). Existing PATH order is
+// preserved (the directory is appended, not prepended), and explicit user
+// env.PATH remains authoritative. Bare command names are resolved via PATH
+// and therefore do not need adjustment here.
+func ensureCommandDirInPath(env map[string]string, command string) {
+	if command == "" || !strings.ContainsAny(command, `/\`) {
+		return
+	}
+	abs, err := filepath.Abs(command)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(abs)
+	if dir == "" || dir == "." || dir == string(filepath.Separator) {
+		return
+	}
+	key := "PATH"
+	if _, ok := env["PATH"]; !ok && runtime.GOOS == "windows" {
+		for k := range env {
+			if strings.EqualFold(k, "PATH") {
+				key = k
+				break
+			}
+		}
+	}
+	cur := env[key]
+	for _, p := range filepath.SplitList(cur) {
+		if p == "" {
+			continue
+		}
+		cp := filepath.Clean(p)
+		same := cp == dir
+		if runtime.GOOS == "windows" {
+			same = strings.EqualFold(cp, dir)
+		}
+		if same {
+			return
+		}
+	}
+	if cur == "" {
+		env[key] = dir
+	} else {
+		env[key] = cur + string(os.PathListSeparator) + dir
+	}
+}
+
 func resolveRefs(raw string) (string, error) {
 	if !strings.Contains(raw, "${") {
 		return raw, nil
